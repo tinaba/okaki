@@ -1,0 +1,74 @@
+name: Documentation governance
+
+# Enforces the documentation rules defined in docs/requirements.md itself:
+#   - DOC-001 unique, stable requirement IDs (table lint + schema validation)
+#   - DOC-002 requirement changes reference affected requirement IDs
+#   - DOC-004 no unresolved placeholders in normative text
+#   - DOC-005 machine-readable requirements export is generated and checked
+#   - Section 1.2 English-only normative language
+#   - Section 1.3 no "should" as controlling verb in P0 requirements
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  requirements:
+    name: Requirements lint and export
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate requirements specification (DOC-001/004, 1.2, 1.3, table schema)
+        run: python3 scripts/validate_requirements.py docs/requirements.md --export build/requirements.json
+
+      - name: Verify export schema preserves DOC-005 fields
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          data = json.load(open("build/requirements.json"))
+          required = {"requirement_id", "priority", "normative_text",
+                      "verification_method", "acceptance_trace"}
+          bad = [r["requirement_id"] for r in data["requirements"]
+                 if not required <= set(r)]
+          if bad:
+              print(f"::error::Export missing DOC-005 fields for: {bad}")
+              sys.exit(1)
+          print(f"export preserves ID, priority, text, verification method, "
+                f"and acceptance trace for {len(data['requirements'])} requirements")
+          EOF
+
+      - name: Upload machine-readable export (DOC-005)
+        uses: actions/upload-artifact@v4
+        with:
+          name: requirements-export
+          path: build/requirements.json
+
+  pull-request-policy:
+    name: Requirement traceability policy (DOC-002)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require requirement IDs when the specification changes
+        run: bash scripts/pr_policy.sh "$BASE" "$HEAD"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.sha }}
