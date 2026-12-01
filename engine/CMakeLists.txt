@@ -34,3 +34,14 @@ add_subdirectory(core)
 if(OKAKI_BACKEND_CUDA)
   add_subdirectory(backend/cuda)
 endif()
+
+add_subdirectory(gpu)
+
+# The serving binary needs gRPC service stubs; skip it when gRPC is absent so
+# the message-only core build still configures (CI lint job installs gRPC).
+find_package(gRPC CONFIG QUIET)
+if(gRPC_FOUND)
+  add_subdirectory(main)
+else()
+  message(STATUS "okaki: gRPC not found - okaki-engine binary skipped (install via vcpkg)")
+endif()

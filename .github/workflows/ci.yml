@@ -42,7 +42,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON
+        # vcpkg manifest mode (repo-root vcpkg.json) supplies grpc, protobuf
+        # and yaml-cpp so the okaki-engine binary is genuinely built here.
+        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
       - name: Build
         run: cmake --build build --config Debug
       - name: Test
@@ -56,7 +58,8 @@ jobs:
       - name: Install clang-tidy + protoc
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-tidy clang protobuf-compiler cmake
+          sudo apt-get install -y clang-tidy clang protobuf-compiler cmake \
+            libgrpc++-dev protobuf-compiler-grpc libyaml-cpp-dev
       - name: Generate compile_commands.json
         run: |
           cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON

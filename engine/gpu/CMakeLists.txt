@@ -1,0 +1,10 @@
+add_library(okaki_gpu STATIC src/nvml_probe.cpp)
+target_include_directories(okaki_gpu PUBLIC include)
+target_compile_features(okaki_gpu PUBLIC cxx_std_20)
+if(UNIX)
+  target_link_libraries(okaki_gpu PUBLIC dl)
+endif()
+
+add_executable(nvml_probe_test tests/nvml_probe_test.cpp)
+target_link_libraries(nvml_probe_test PRIVATE okaki_gpu)
+add_test(NAME nvml_probe_test COMMAND nvml_probe_test)

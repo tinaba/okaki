@@ -1,4 +1,6 @@
-add_library(okaki_core STATIC src/version.cpp)
+add_library(okaki_core STATIC
+  src/version.cpp
+  src/handshake_policy.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
 target_compile_features(okaki_core PUBLIC cxx_std_20)
@@ -6,3 +8,29 @@ target_compile_features(okaki_core PUBLIC cxx_std_20)
 add_executable(version_test tests/version_test.cpp)
 target_link_libraries(version_test PRIVATE okaki_core)
 add_test(NAME version_test COMMAND version_test)
+
+add_executable(handshake_policy_test tests/handshake_policy_test.cpp)
+target_link_libraries(handshake_policy_test PRIVATE okaki_core)
+add_test(NAME handshake_policy_test COMMAND handshake_policy_test)
+
+# The compatibility evaluator parses the same machine-readable matrix the Rust
+# side validates; skip it where yaml-cpp is absent so the message-only build
+# still configures.
+find_package(yaml-cpp CONFIG QUIET)
+if(NOT yaml-cpp_FOUND)
+  # Older yaml-cpp releases expose only the capitalised package config.
+  find_package(Yaml-cpp CONFIG QUIET)
+endif()
+if(yaml-cpp_FOUND OR Yaml-cpp_FOUND)
+  target_sources(okaki_core PRIVATE src/compat_eval.cpp)
+  if(TARGET yaml-cpp::yaml-cpp)
+    target_link_libraries(okaki_core PUBLIC yaml-cpp::yaml-cpp)
+  else()
+    target_link_libraries(okaki_core PUBLIC yaml-cpp)
+  endif()
+  add_executable(compat_eval_test tests/compat_eval_test.cpp)
+  target_link_libraries(compat_eval_test PRIVATE okaki_core)
+  add_test(NAME compat_eval_test COMMAND compat_eval_test)
+else()
+  message(STATUS "okaki: yaml-cpp not found - compat evaluator skipped (install via vcpkg)")
+endif()

@@ -1,6 +1,7 @@
 # C++ codegen from the shared schema (design §14.1: single source of truth,
-# TF-01 companion). Message classes only in M0; gRPC service stubs arrive with
-# the M2 bootstrap once the grpc vcpkg dependency is declared.
+# TF-01 companion). Message classes landed in M0; gRPC service stubs are
+# generated here since the M2 bootstrap (PR-016) declared the grpc vcpkg
+# dependency.
 #
 # Requires protobuf (vcpkg on the certified windows runner, system on dev
 # hosts). If protobuf is unavailable the target is skipped with a status
@@ -30,3 +31,17 @@ protobuf_generate(TARGET okaki_engine_proto LANGUAGE CPP
   IMPORT_DIRS ${OKAKI_PROTO_ROOT}
   GENERATE_EXTENSIONS .pb.h .pb.cc
   OUT_VAR OKAKI_PROTO_GEN_HDRS)
+
+# gRPC service stubs (PR-016). Optional so the message-only targets still
+# configure on hosts without gRPC; the okaki-engine binary requires it.
+find_package(gRPC CONFIG QUIET)
+if(gRPC_FOUND)
+  protobuf_generate(TARGET okaki_engine_proto LANGUAGE grpc
+    PROTOS ${OKAKI_PROTO_FILES}
+    IMPORT_DIRS ${OKAKI_PROTO_ROOT}
+    GENERATE_EXTENSIONS .grpc.pb.h .grpc.pb.cc
+    PLUGIN "protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin>")
+  target_link_libraries(okaki_engine_proto PUBLIC gRPC::grpc++)
+else()
+  message(STATUS "okaki: gRPC not found - service stubs skipped (okaki-engine binary disabled)")
+endif()
