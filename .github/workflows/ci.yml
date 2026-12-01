@@ -86,6 +86,8 @@ jobs:
           diff -u proto/descriptor-inventory.txt build-inventory.txt
       - name: Runbook link gate (PR-005, PB-10)
         run: python3 scripts/check_runbooks.py
+      - name: Schema matrix validator (PR-008, RT-COMP-001/RT-OP-001)
+        run: python3 scripts/validate_matrix.py
 
   certified-runner:
     name: Certified RTX 3090 evidence (skeleton)

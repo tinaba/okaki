@@ -1,0 +1,25 @@
+# Certified compatibility matrix (RT-COMP-001..005; design §2.3, §14.1).
+# Machine-readable source of the single compatibility decision made at
+# startup (RT-COMP-002 fail-closed). M0 delivers the schema and candidate
+# skeleton; certified values are filled only from evidence produced on the
+# certified RTX 3090 runner (A-3, design §14.2, REL-001), never estimated.
+schema_version: "0.1"
+entries:
+  - id: rtx3090-win11
+    status: candidate            # certified | candidate | uncertified
+    gpu_model: "NVIDIA GeForce RTX 3090"
+    compute_capability: "8.6"
+    gpu_memory_gb: 24
+    operating_system: "Windows 11 x64"
+    driver_min: pending-certified-testing (A-3)
+    driver_max: pending-certified-testing (A-3)
+    cuda_runtime: pending-certified-testing (A-3)
+    cublaslt: pending-certified-testing (A-3)
+    nvml: pending-certified-testing (A-3)
+    engine_version_min: pending-m2 (first engine build)
+    engine_version_max: pending-m2 (first engine build)
+    certification_run: pending-rel-evidence (REL-001 fingerprint required)
+    notes: >
+      Baseline certified profile candidate from requirements §2.2. Values
+      become certified only via measured REL evidence; `pending-*` values
+      keep the entry non-certified so the runtime fails closed (RT-COMP-002).
