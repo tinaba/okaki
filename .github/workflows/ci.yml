@@ -73,10 +73,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install protoc + pyyaml
+      - name: Install pinned protoc + pyyaml
+        # apt protobuf-compiler is too old; the descriptor inventory golden is
+        # protoc-version-sensitive, so CI must run the same release the golden
+        # was generated with (see PROTOC_EXPECT in scripts/proto_inventory.sh).
+        env:
+          PROTOC_VERSION: 36.2
         run: |
+          curl -fLO "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
+          curl -fLO "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/checksums.txt"
+          grep "protoc-${PROTOC_VERSION}-linux-x86_64.zip" checksums.txt | sed 's/ \+/  /' | sha256sum -c
+          unzip -q "protoc-${PROTOC_VERSION}-linux-x86_64.zip" -d /usr/local
+          protoc --version
           sudo apt-get update
-          sudo apt-get install -y protobuf-compiler python3-pip
+          sudo apt-get install -y python3-pip
           python3 -m pip install --break-system-packages pyyaml
       - name: Error registry drift gate (PR-004)
         run: python3 scripts/gen_errors.py --check
