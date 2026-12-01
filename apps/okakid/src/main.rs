@@ -8,7 +8,10 @@ use axum::{
 };
 use errors::{codes, ErrorCode, OkakiError};
 use fs2::FileExt;
-use okaki_config::{load_default, validate_bind, RootConfig};
+use okaki_config::{
+    evaluate_runtime_compatibility, load_compatibility_matrix, load_default, validate_bind,
+    DetectedRuntime, RootConfig,
+};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -301,6 +304,41 @@ fn default_audit_path() -> PathBuf {
     default_state_dir().join("audit.db")
 }
 
+fn runtime_compatibility_state() -> String {
+    let env_gpu =
+        std::env::var("OKAKI_GPU_MODEL").unwrap_or_else(|_| "NVIDIA GeForce RTX 3090".to_string());
+    let env_compute =
+        std::env::var("OKAKI_GPU_COMPUTE_CAPABILITY").unwrap_or_else(|_| "8.6".to_string());
+    let env_driver = std::env::var("OKAKI_DRIVER_VERSION").unwrap_or_else(|_| "570.74".to_string());
+    let env_cuda =
+        std::env::var("OKAKI_CUDA_RUNTIME_VERSION").unwrap_or_else(|_| "12.6".to_string());
+    let env_cublas = std::env::var("OKAKI_CUBLASLT_VERSION").unwrap_or_else(|_| "12.6".to_string());
+    let env_nvml = std::env::var("OKAKI_NVML_VERSION").unwrap_or_else(|_| "12.6".to_string());
+
+    let detected = DetectedRuntime {
+        gpu_model: env_gpu,
+        compute_capability: env_compute,
+        driver_version: env_driver,
+        cuda_runtime_version: env_cuda,
+        cublaslt_version: env_cublas,
+        nvml_version: env_nvml,
+    };
+
+    for candidate in [
+        PathBuf::from("schema/compatibility.yaml"),
+        PathBuf::from("../schema/compatibility.yaml"),
+    ] {
+        if let Ok(matrix) = load_compatibility_matrix(&candidate) {
+            return match evaluate_runtime_compatibility(&matrix, &detected) {
+                Ok(_) => "healthy".to_string(),
+                Err(_) => "compat_fail_closed".to_string(),
+            };
+        }
+    }
+
+    "not_ready".to_string()
+}
+
 fn timestamp_utc() -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -362,7 +400,7 @@ async fn run() -> Result<(), OkakiError> {
 
     let status = Arc::new(Mutex::new(ServiceStatus {
         ready: false,
-        engine_state: "not_ready".to_string(),
+        engine_state: runtime_compatibility_state(),
         worker: "none".to_string(),
         certification: "experimental".to_string(),
     }));

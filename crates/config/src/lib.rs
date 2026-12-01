@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 /// Top-level configuration model. Unknown keys are rejected at parse time
@@ -101,6 +101,147 @@ pub fn validate_bind(bind: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CompatibilityStatus {
+    Certified,
+    Candidate,
+    Uncertified,
+}
+
+impl CompatibilityStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Certified => "certified",
+            Self::Candidate => "candidate",
+            Self::Uncertified => "uncertified",
+        }
+    }
+
+    pub fn allows_runtime(&self) -> bool {
+        matches!(self, Self::Certified)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CompatibilityEntry {
+    pub id: String,
+    pub status: CompatibilityStatus,
+    pub gpu_model: String,
+    pub compute_capability: String,
+    pub gpu_memory_gb: Option<u32>,
+    pub operating_system: String,
+    pub driver_min: String,
+    pub driver_max: String,
+    pub cuda_runtime: String,
+    pub cublaslt: String,
+    pub nvml: String,
+    pub engine_version_min: String,
+    pub engine_version_max: String,
+    pub certification_run: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CompatibilityMatrix {
+    #[serde(rename = "schema_version")]
+    pub schema_version: String,
+    pub entries: Vec<CompatibilityEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetectedRuntime {
+    pub gpu_model: String,
+    pub compute_capability: String,
+    pub driver_version: String,
+    pub cuda_runtime_version: String,
+    pub cublaslt_version: String,
+    pub nvml_version: String,
+}
+
+fn is_pending_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    lowered.starts_with("pending") || lowered.starts_with("todo")
+}
+
+pub fn parse_compatibility_matrix(input: &str) -> Result<CompatibilityMatrix, String> {
+    serde_yaml::from_str(input).map_err(|e| e.to_string())
+}
+
+pub fn load_compatibility_matrix(path: impl AsRef<Path>) -> Result<CompatibilityMatrix, String> {
+    let path = path.as_ref();
+    let text = fs::read_to_string(path).map_err(|e| {
+        format!(
+            "failed to read compatibility matrix '{}': {e}",
+            path.display()
+        )
+    })?;
+    parse_compatibility_matrix(&text)
+}
+
+pub fn evaluate_runtime_compatibility(
+    matrix: &CompatibilityMatrix,
+    detected: &DetectedRuntime,
+) -> Result<(), String> {
+    let entry = matrix
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.gpu_model == detected.gpu_model
+                && entry.compute_capability == detected.compute_capability
+        })
+        .ok_or_else(|| {
+            format!(
+                "compatibility fail-closed: no matrix entry for GPU '{}' with compute capability '{}'",
+                detected.gpu_model, detected.compute_capability
+            )
+        })?;
+
+    if !entry.status.allows_runtime() {
+        return Err(format!(
+            "compatibility fail-closed: matrix entry '{}' is '{}' and therefore not certified for runtime startup",
+            entry.id,
+            entry.status.as_str()
+        ));
+    }
+
+    let pending = [
+        entry.driver_min.as_str(),
+        entry.driver_max.as_str(),
+        entry.cuda_runtime.as_str(),
+        entry.cublaslt.as_str(),
+        entry.nvml.as_str(),
+        entry.engine_version_min.as_str(),
+        entry.engine_version_max.as_str(),
+        entry.certification_run.as_str(),
+    ]
+    .iter()
+    .any(|value| is_pending_value(value));
+
+    if pending {
+        return Err(format!(
+            "compatibility fail-closed: matrix entry '{}' still contains pending certification values",
+            entry.id,
+        ));
+    }
+
+    let detected_values = [
+        detected.driver_version.as_str(),
+        detected.cuda_runtime_version.as_str(),
+        detected.cublaslt_version.as_str(),
+        detected.nvml_version.as_str(),
+    ];
+    if detected_values.iter().any(|value| is_pending_value(value)) {
+        return Err(format!(
+            "compatibility fail-closed: detected runtime values for '{}' are still pending certification",
+            entry.id,
+        ));
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +267,80 @@ mod tests {
     fn non_loopback_bind_is_rejected() {
         let err = validate_bind("0.0.0.0:8443").unwrap_err();
         assert!(err.contains("non-loopback bind"));
+    }
+
+    #[test]
+    fn compatibility_matrix_rejects_non_certified_rows() {
+        let matrix = parse_compatibility_matrix(
+            r#"
+            schema_version: "0.1"
+            entries:
+              - id: rtx3090-win11
+                status: candidate
+                gpu_model: "NVIDIA GeForce RTX 3090"
+                compute_capability: "8.6"
+                gpu_memory_gb: 24
+                operating_system: "Windows 11 x64"
+                driver_min: "570.74"
+                driver_max: "570.99"
+                cuda_runtime: "12.6"
+                cublaslt: "12.6"
+                nvml: "12.6"
+                engine_version_min: "0.1.0"
+                engine_version_max: "0.1.0"
+                certification_run: "rel-evidence-001"
+                notes: "candidate"
+            "#,
+        )
+        .unwrap();
+
+        let detected = DetectedRuntime {
+            gpu_model: "NVIDIA GeForce RTX 3090".to_string(),
+            compute_capability: "8.6".to_string(),
+            driver_version: "570.74".to_string(),
+            cuda_runtime_version: "12.6".to_string(),
+            cublaslt_version: "12.6".to_string(),
+            nvml_version: "12.6".to_string(),
+        };
+
+        let err = evaluate_runtime_compatibility(&matrix, &detected).unwrap_err();
+        assert!(err.contains("compatibility fail-closed"));
+    }
+
+    #[test]
+    fn compatibility_matrix_accepts_certified_rows() {
+        let matrix = parse_compatibility_matrix(
+            r#"
+            schema_version: "0.1"
+            entries:
+              - id: rtx3090-win11
+                status: certified
+                gpu_model: "NVIDIA GeForce RTX 3090"
+                compute_capability: "8.6"
+                gpu_memory_gb: 24
+                operating_system: "Windows 11 x64"
+                driver_min: "570.74"
+                driver_max: "570.99"
+                cuda_runtime: "12.6"
+                cublaslt: "12.6"
+                nvml: "12.6"
+                engine_version_min: "0.1.0"
+                engine_version_max: "0.1.0"
+                certification_run: "rel-evidence-001"
+                notes: "certified"
+            "#,
+        )
+        .unwrap();
+
+        let detected = DetectedRuntime {
+            gpu_model: "NVIDIA GeForce RTX 3090".to_string(),
+            compute_capability: "8.6".to_string(),
+            driver_version: "570.74".to_string(),
+            cuda_runtime_version: "12.6".to_string(),
+            cublaslt_version: "12.6".to_string(),
+            nvml_version: "12.6".to_string(),
+        };
+
+        evaluate_runtime_compatibility(&matrix, &detected).unwrap();
     }
 }
