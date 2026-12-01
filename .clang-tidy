@@ -1,0 +1,13 @@
+# clang-tidy policy for engine/ (design §14.1, OSS-002). Runs over the same
+# translation units as MSVC /W4 /permissive-; bugprone/performance findings
+# are errors so CI fails, style-only checks stay advisory.
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  portability-*,
+  clang-analyzer-cplusplus.*,
+  misc-definitions-in-headers,
+  modernize-use-nullptr
+WarningsAsErrors: 'bugprone-*;performance-*;portability-*;misc-definitions-in-headers'
+HeaderFilterRegex: 'engine/.*'

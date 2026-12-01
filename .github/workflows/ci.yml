@@ -1,0 +1,104 @@
+# M0 CI gates (PR-007; design §14.1/§14.2, OSS-002/007, TF-01, PB-10).
+# Coexists with docs.yml (documentation governance). Every job here is a
+# merge gate; certified-hardware evidence is a separate skeleton (A-3).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust fmt / clippy / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc (crates/proto build.rs)
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  deny:
+    name: Dependency license/advisory policy (cargo deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo deny --version || cargo install cargo-deny --locked
+      - run: cargo deny check
+
+  engine:
+    name: Engine build + tests (CUDA seam ON)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON
+      - name: Build
+        run: cmake --build build --config Debug
+      - name: Test
+        run: ctest --test-dir build -C Debug --output-on-failure
+
+  clang-tidy:
+    name: Engine clang-tidy gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-tidy + protoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy clang protobuf-compiler cmake
+      - name: Generate compile_commands.json
+        run: |
+          cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON
+          cmake --build build
+      - name: Run clang-tidy over engine sources
+        run: |
+          mapfile -t SRC < <(find engine -name '*.cpp' -not -path '*/build/*')
+          clang-tidy -p build \
+            -warnings-as-errors='bugprone-*;performance-*;portability-*;misc-definitions-in-headers' \
+            "${SRC[@]}"
+
+  codegen-drift:
+    name: Codegen + docs drift gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc + pyyaml
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler python3-pip
+          python3 -m pip install --break-system-packages pyyaml
+      - name: Error registry drift gate (PR-004)
+        run: python3 scripts/gen_errors.py --check
+      - name: Proto descriptor inventory drift gate (PR-003, TF-01)
+        run: |
+          bash scripts/proto_inventory.sh > build-inventory.txt
+          diff -u proto/descriptor-inventory.txt build-inventory.txt
+      - name: Runbook link gate (PR-005, PB-10)
+        run: python3 scripts/check_runbooks.py
+
+  certified-runner:
+    name: Certified RTX 3090 evidence (skeleton)
+    # A-3: self-hosted Windows 11 + RTX 3090 runner; provisioning starts in M0
+    # and real evidence collection lands with the M2 harness. Until the runner
+    # is registered this job is dispatched-only and never blocks merges.
+    # Flip the repository variable CERTIFIED_CI to "enabled" once the runner
+    # registers with the okaki-certified label (A-3 provisioning).
+    if: github.event_name == 'workflow_dispatch' && vars.CERTIFIED_CI == 'enabled'
+    runs-on: [self-hosted, windows, x64, okaki-certified]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Environment fingerprint (REL-001 placeholder)
+        run: |
+          echo "runner=${{ runner.os }}/${{ runner.architecture }}"
+          nvidia-smi || echo "nvidia-smi unavailable - provisioning incomplete (A-3)"
