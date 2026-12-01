@@ -1,11 +1,11 @@
-# Basic Design Review Record — design.md v0.0.1 → v0.0.2
+# Basic Design Review Record — design.md v0.0.1 → v0.0.3
 
 **Normative language:** English (per requirements §1.2)  
-**Design reviewed:** `docs/design.md` v0.0.1 (Principal Software Engineer draft)  
-**Process:** Round 1 — independent review by each role. Round 2 — every finding is discussed by the roles *other than* the raiser; the Principal Software Engineer adjudicates each finding on its **technical validity**, not on seniority. Design changes are applied to `design.md` v0.0.2 and traced here.
+**Design reviewed:** `docs/design.md` v0.0.1 (Principal Software Engineer draft; Rounds 1–2) and v0.0.2 (Round 3)  
+**Process:** Round 1 — independent review by each role. Round 2 — every finding is discussed by the roles *other than* the raiser; the Principal Software Engineer adjudicates each finding on its **technical validity**, not on seniority. Design changes are applied to `design.md` v0.0.2 and traced here. Round 3 — unified-view process-boundary adjudication: a two-round structured debate between the Technical Fellow and the Escalation Engineer on a user review comment, adjudicated by the Coordinator; recorded under the separate `PB-nn` series and applied to `design.md` v0.0.3.
 
 **Severity:** S1 critical (blocks approval) · S2 major (must address or record decision) · S3 minor · S4 observation  
-**Disposition:** `ACCEPT` (design changed) · `PARTIAL` (accepted with scope/version qualification) · `REJECT` (with recorded rationale)
+**Disposition:** `ACCEPT` (design changed) · `PARTIAL` (accepted with scope/version qualification) · `REJECT` (with recorded rationale) · `DEFER` (not adopted now; re-evaluation gated on recorded evidence)
 
 ## Summary table
 
@@ -171,9 +171,143 @@
 - Rejections were adjudicated against normative requirement text (REF-002/REF-003; §3.1 component boundaries), not preference; both rejected proposals have recorded rationale here per the change-control process (DOC-002).
 - One requirements-side observation raised during discussion (no design change): requirements §13.2 gate `GPU_RAM_HYBRID ≥ 8 tok/s` should state the offloaded-layer ceiling used for certification to make the gate reproducible — forwarded to the requirements owner as a clarification request for v0.0.2 of the spec.
 
-## Approval
+## Approval (Rounds 1–2 — v0.0.2)
 
 - Principal Software Engineer: design v0.0.2 implements all ACCEPT/PARTIAL dispositions; REJECT dispositions documented above. Ready for re-review at next gate.
 - Technical Fellow: pending verification of §5.3 handshake tests and §7.3 template fail-closed tests in CI.
 - Escalation Engineer: pending KB seeding plan for `docs/errors.yaml` and the §10.2 quarantine runbook document.
 - Product Manager: pending parity-matrix (TF-04) and admission-view advisory (PM-03) acceptance demos.
+
+---
+
+## Round 3 — Unified-view adjudication: the process boundary (v0.0.2 → v0.0.3)
+
+**Raised via:** user review comment on `docs/design.md` v0.0.2; adjudicated through a two-round structured debate between the Technical Fellow (long-term architecture and drift) and the Escalation Engineer (production support, WDDM/CUDA behavior). The Coordinator issued the unified view recorded below and requested it be preserved in this document as a new record series.
+**ID series:** `PB-nn` — process-boundary adjudication; independent of the TF/EE/PM finding series.
+**Normative effect:** design only. This round changes no requirement; `docs/requirements.md` remains the sole requirements authority.
+
+**Decisions carried by this round:**
+
+- **D-1 (confirmed):** keep the two-binary / two-process split — `okakid.exe` (control plane, Rust) and `okaki-engine.exe` (runtime core, C++).
+- **D-2 (confirmed):** full merge into one process is **rejected**; any future re-proposal presupposes a requirements amendment (PB-01).
+- **D-3 (deferred):** the single-binary + role re-exec shape (`okaki.exe --role=control|engine`, still two processes) is a Phase 2 conditional item, re-evaluated only if **all** gates G1…G6 (PB-01) pass with evidence.
+- **D-4 (approved):** the eleven agreed design additions land in v0.0.3 immediately, independently of the merge dispute (PB-03…PB-10).
+
+### Summary table (Round 3)
+
+| ID | Raised by | Severity | Topic | Disposition | Design change (§ of v0.0.3) |
+|---|---|---:|---|---|---|
+| PB-01 | TF × EE debate; Coordinator adjudicated | S1 | Full merge into one process | REJECT; role re-exec DEFER (D-3) | §15, §16 OD-6 (decision pointers) |
+| PB-02 | TF × EE debate | S3 | Facts behind the user's two concerns | ACCEPT (fact-finding; one real gap) | §2.3, §10.1, §10.2 (via PB-04/PB-05) |
+| PB-03 | Unified-view item 1 | S2 | NVML single ownership | ACCEPT | §2.2, §3.1, §3.2, §4.1, §5.2, §11.1, App. A |
+| PB-04 | Unified-view items 2–3 | S2 | Health answers from memory state; HTTP bind before engine terminal state | ACCEPT | §2.3, §2.4, §5.1, §5.2 |
+| PB-05 | Unified-view items 4+6 | S2 | Engine-startup failure taxonomy; boot window outside restart budget | ACCEPT | §5.1, §10.1, §10.2 |
+| PB-06 | Unified-view items 5+7 | S2 | Startup lock + worker lease + orphan reap; MSI stop order | ACCEPT | §2.2, §3.1, §10.4 (new) |
+| PB-07 | Unified-view item 8 | S3 | Worker fields on the status surface | ACCEPT | §5.2 |
+| PB-08 | Unified-view item 9 | S3 | Bundle build forensics (loaded modules, PDB/build-id, WER) | ACCEPT | §11.3 |
+| PB-09 | Unified-view item 10 | S3 | Handshake is boundary-invariant | ACCEPT | §5.3 |
+| PB-10 | Unified-view item 11 | S3 | Runbook + error-registry planning | ACCEPT | §14.2, §15 |
+| PB-11 | Governance adjudication | S3 | RT-ADMGT-004 mis-citation corrected | ACCEPT | §2.1 |
+
+### Findings, discussion, and adjudication (Round 3)
+
+### PB-01 — Merge control plane and runtime into a single process? (S1)
+
+> **User comment (on v0.0.2):** splitting the core into `okakid.exe` and `okaki-engine.exe` complicates the service startup sequence, and OS memory management across a process boundary can get awkward; one executable seems better.
+
+- **TF:** The split is the unit that makes the RT-COMP requirements falsifiable: crash domain, restart domain, and recovery domain are the worker process. A merged core turns every inference fault into a service fault, and the supervisor's restart/quarantine machinery (EE-02, TF-03) loses its object. The boundary is also written into requirements §3.1, so a merge is a requirements amendment in disguise.
+- **EE:** From escalation data: on a display-shared RTX 3090, WDDM reclaims VRAM reliably only at process exit, and CUDA sticky errors after an illegal-address event are not recoverable by in-process re-initialization alone — exactly the ticket shape RT-BE-008/AC-013 assume. If CUDA-family DLLs are linked into the service image, a broken driver install kills *startup itself*: no `COMPAT_FAIL_CLOSED` message, no diagnostics, no CLI. And the reporter disappears: today an engine kill is a structured error → restart → quarantine (§10.2) with the liveness watermark (§11.3) naming the dead worker; after a merge the ticket becomes "okaki killed the registry, audit, and management API too." Ticket splitting, if it happens, is a visibility/ownership-explanation problem, not a process-count problem.
+- **Adjudication (Coordinator):** REJECT the full merge. The rejection rests on normative requirement text, not preference:
+  - **RT-COMP-006/007** — worker failure must never take down the control plane and must return structured errors after failure; in a merged process worker crash equals service death and the failure-isolation recovery unit disappears.
+  - **RT-BE-008** — memory release is defined by what the OS and driver permit the *process*; under WDDM, VRAM reclaim is guaranteed only at process exit, and a sticky CUDA error on a display-shared 3090 is not recoverable by in-process re-init alone.
+  - **RT-COMP-003** — diagnostics/CLI must survive compatibility fail-closed; a merged image can die at load on a CUDA-family DLL failure and be unable to emit the `COMPAT_FAIL_CLOSED` diagnostic at all.
+  - **OBS-005** — diagnostics must not assume a live worker; a merge deletes the "worker dead" distinction and forces a second offline-derivation path, itself a new drift source.
+  - **AC-013 / NFR-R-009** — 100 load/unload cycles without a control-plane restart; under a merge the fault-injection subject quietly shifts to "restart the whole service," hollowing out the acceptance criteria.
+  - **requirements §3.1** lists "Worker Processes: failure-isolated model execution" as a component boundary. The process boundary is a requirements-level contract; only `requirements.md` may change it.
+- **Re-evaluation gates for D-3 (single binary + role re-exec, still two processes):** re-opened in Phase 2 only with a time-boxed spike passing **all** of:
+  - **G1 Toolchain:** a single Windows image links the Rust staticlib and the MSVC/C++ (vcpkg) objects without breaking `/W4 /permissive-`, `cargo deny`, or the §14.1 SBOM story; PDBs let WER distinguish the faulting module by role.
+  - **G2 No-shortcut enforcement:** define the invariant in §2.1 *first* — the only path between control plane and Runtime Core is the §5.3 interface — then enforce it in CI with (i) an import/symbol-graph check and (ii) a topology test proving that even in a merged build the engine role runs as a separate PID and nothing works without gRPC + instance token, using the same fixtures as the AC-013 fault injection.
+  - **G3 Sticky-error recovery:** after CUDA illegal-address injection in a single process, VRAM/RAM reclaim fully with no service stop — the NFR-R-005 bar plus the 100-cycle run (NFR-R-009, AC-014). **If G3 fails, full merge is barred permanently**, and that is recorded here.
+  - **G4 Boundary overhead:** token-delta overhead measured inside the NFR-P-006 3% budget (a standing gate for the split topology as well).
+  - **G5 Delay-loaded vendor DLLs:** a single image delay-loads CUDA/cuBLASLt/NVML while holding RT-COMP-003/004 under a missing-DLL condition and preserving SEC-006 hardening; the missing-DLL fixture becomes a standing §14.2 obligation.
+  - **G6 Self-location:** role re-exec resolves from its own image path and validates the MSI installation path; never `argv[0]`/`PATH` (in the spirit of SEC-001/005).
+- **Carrying position (EE side wins on D-3 value):** role re-exec delivers neither benefit the user named (startup simplification, memory-management clarity); absent a different operational benefit it is not recommended even for Phase 2.
+- **Disposition:** REJECT (full merge). D-3 DEFER to Phase 2 behind G1…G6, recorded as §16 OD-6 with the boundary decision summarized in §15. No requirements change.
+
+### PB-02 — Verification of the two concerns behind the merge proposal (S3)
+
+- **Claim (a) "cross-process memory management is awkward":** contrary to the design's facts. There is no shared memory at the boundary — loopback gRPC token streaming plus a per-run instance token (§2.2, §5.3 D5). Model weights, KV cache, and CUDA contexts live wholly in the engine; the control plane never touches GPU memory. A merge simplifies nothing.
+- **Claim (b) "the split complicates startup":** merge gains approximately nothing; the split's added cost is ~1.5 sequence steps (engine spawn + token handshake), while the compatibility gate, handshake, and readiness gates are required by RT-COMP-002/003 regardless of topology. The debate did surface one **real** gap: v0.0.2 §2.3 binds HTTP only after the engine reaches `READY` (step 6), so a boot race or pending reboot can deny the CLI a response inside NFR-P-005's 10 s. The gap is process-boundary-neutral — it would exist in a merged design too.
+- **Adjudication:** (a) not sustained; (b) benefits not sustained, but the underlying startup-ordering gap is real and is fixed by PB-04/PB-05.
+- **Disposition:** ACCEPT as fact-finding; no design change beyond what PB-04/PB-05 carry.
+
+### PB-03 — NVML single ownership (S2)
+
+> **Debate reframe (TF):** the real defect in v0.0.2 is that no component is declared the NVML owner, so the control plane and the engine could both (or neither) link it. A second implementation of the GPU-state path is the same class of drift as the second tokenizer rejected in TF-05.
+
+- **EE:** The escalation worry ("the service appears dead because an NVML call stalls") is a *symptom* of undefined ownership: with two consumers there are two stall paths.
+- **Adjudication:** Valid. Ownership is defined first, and the health-path guard (PB-04) is then introduced on top of it — this ordering is itself an adjudication note in the unified view.
+- **Disposition:** ACCEPT. v0.0.3: the engine is the sole NVML link owner in the process tree (§2.2, §3.2 `gpu/init`/`backend`, §4.1); all control-plane GPU surfaces consume relayed `Snapshot`/`Health` values only (§3.1 `diag`, §5.2, §11.1, App. A).
+
+### PB-04 — Health endpoints from memory-resident state; HTTP bind before the engine settles (S2)
+
+> **Debate finding:** support and automation read `/healthz`, `/readyz`, and `/admin/v1/health` exactly when something is wrong. v0.0.2 leaves their answer path synchronous to the engine and binds HTTP only after `READY`.
+
+- **Adjudication:** Both are availability requirements in spirit (NFR-P-005, RT-COMP-004): bind early and answer from memory-resident, freshness-stamped state; a GPU/NVML stall marks `DEGRADED` and gates *new model loads/admission* only. Sequence corrected in §2.3 steps 5–6 and §2.4.
+- **Disposition:** ACCEPT. v0.0.3 §2.3, §2.4, §5.1, §5.2.
+
+### PB-05 — Engine-startup failure taxonomy and boot-window accounting (S2)
+
+- **EE:** "the engine did not come up" currently collapses into generic crash-restarts. A missing binary/DLL (or a broken dev install) must be reported without the supervisor attempting a spawn, and a machine rebooting into a pending-reboot window must not consume its restart budget and self-quarantine before an operator logs in.
+- **Adjudication:** Valid. Distinct codes `OKK-ENG-BINARY-MISSING` (control-plane pre-spawn probe, no launch attempted) and `OKK-ENG-START-FAILED` (spawned, engine init failed); `OKK-BOOT-RACE` classified inside a configurable boot deadline (default 60 s from service start) and excluded from the §10.2 restart budget. Both remain reachable with remediation while the control plane stays live (RT-COMP-003/004).
+- **Disposition:** ACCEPT. v0.0.3 §5.1, §10.1, §10.2.
+
+### PB-06 — Single startup lock, worker lease, orphan reaping, MSI stop order (S2)
+
+- **EE:** Unclean control-plane exits leave orphan engines holding VRAM with no supervisor; two `okakid` instances would double-supervise; and MSI upgrade timing was unspecified.
+- **Adjudication:** Valid. An installation-scoped named mutex guarantees a single supervisor (second instance fails fast with `OKK-SVC-0102`); a (PID + start-time) worker lease lets startup reap same-version engines it does not own (RT-MEM-003); stop order engine → `okakid` and stop-service-before-replace make the upgrade window version-safe by construction (§5.3 guard still covers dev installs).
+- **Disposition:** ACCEPT. v0.0.3 §2.2, §3.1 (`supervisor`), new §10.4.
+
+### PB-07 — Worker fields on the status surface (S3)
+
+- **Raised (rendering lineage EE-02/PM-04):** operators need the engine PID, the current VRAM holder, the last-crash code, and quarantine state + reason + restart count directly in `okakictl status` / the console header, not only in diagnostic bundles.
+- **Adjudication:** Valid; the data is already produced by the supervisor and registry — this is a surfacing change (same class as PM-03), freshness-stamped like the rest of the cache.
+- **Disposition:** ACCEPT. v0.0.3 §5.2 (`/admin/v1/status`).
+
+### PB-08 — Bundle build forensics (S3)
+
+- **EE:** To triage a crash off-box, support needs the loaded-module list with image paths and build-id / PDB GUID+age digests for both processes, plus the WER bucket signature (problem signature, faulting module). Without it, a crash report cannot be pinned to a build or faulting module without shipping symbols to the customer.
+- **Adjudication:** Valid; completes the EE-01 "works with a dead engine" story with build attribution, at the cost of two extra bundle files.
+- **Disposition:** ACCEPT. v0.0.3 §11.3.
+
+### PB-09 — The handshake is boundary-invariant (S3)
+
+- **TF:** The §5.3 handshake exists because the two binaries are built by different toolchains and ship independently (developer installs; Phase 3 separately-built backend adapters). It must never be traded away as "integration overhead a merge would remove."
+- **Adjudication:** Accepted as an explicit invariant statement so future rounds do not relitigate it; if the topology ever changes by requirements amendment, the invariant is renegotiated there, not in code review.
+- **Disposition:** ACCEPT. v0.0.3 §5.3.
+
+### PB-10 — Runbook and error-registry planning (S3)
+
+- **EE:** The Round-2 approval was conditioned on a KB seeding plan for `docs/errors.yaml` and a §10.2 quarantine runbook document; both were unassigned.
+- **Adjudication:** Register both as first-release deliverables: registry↔runbook link completeness checked in CI, and `docs/runbooks/` seeded before feature freeze.
+- **Disposition:** ACCEPT. v0.0.3 §14.2, §15.
+
+### PB-11 — RT-ADMGT-004 mis-citation (S3)
+
+- **EE (corrected):** during the debate, RT-ADMGT-004 was cited as the authority for "no privileged in-process path." Its actual text — "Management operations shall return stable status and error codes suitable for automation" — governs status/error-code stability, not in-process paths.
+- **TF:** The no-shortcut rule is the design invariant §2.1 derives from ADD-2 (CLI/console act purely as API clients). No current requirement forbids an engine↔control-plane in-process shortcut; therefore any CI gate (PB-01 G2) must *first* define the invariant in §2.1 — gates follow design definitions, and requirements do not appear retroactively to cover them.
+- **Adjudication:** Citation error confirmed. Attribution in §2.1 corrected to the ADD-2 design invariant (RT-ADMGT-004 governs only status/error codes); requirements untouched.
+- **Disposition:** ACCEPT. v0.0.3 §2.1.
+
+## Round 3 validity statistics
+
+- ACCEPT: 9 (PB-02 adjudicated as fact-finding), REJECT: 1 (full merge, PB-01), DEFER: 1 (single-binary role re-exec, D-3, gated on G1…G6).
+- The rejection was adjudicated against normative requirement text (RT-COMP-003/006/007, RT-BE-008, OBS-005, AC-013/NFR-R-009, and the §3.1 component boundary), with recorded rationale per the change-control process (DOC-002). No requirements change was needed or made; v0.0.3's compliance with requirements is unchanged.
+- PB-03…PB-10 are implementation-governance refinements, not new features; no scope change to the first release. Four new error codes were appended to the registry plan (`OKK-SVC-0102`, `OKK-ENG-BINARY-MISSING`, `OKK-ENG-START-FAILED`, `OKK-BOOT-RACE`; append-only per §5.1).
+
+## Approval (Round 3)
+
+- Principal Software Engineer: v0.0.3 implements every ACCEPT disposition above; the D-3 gate list is recorded verbatim in PB-01 and indexed at §16 OD-6. Ready for re-review at the next gate.
+- Technical Fellow: concurs; holds the §10.4 lease/reaping rules and the §5.3 boundary invariant (PB-09) as review watch items for implementation.
+- Escalation Engineer: concurs; accepts the PB-11 correction, and expects the §14.2 registry↔runbook CI check to land with the `docs/errors.yaml` seeding the Round-2 approval asked for.
+- Coordinator: the unified view above is recorded as the normative adjudication of the process boundary. Re-opening requires a `requirements.md` change or PB-01 G1…G6 evidence; G3 failure bars full merge permanently.
