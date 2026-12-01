@@ -41,6 +41,45 @@ jobs:
     runs-on: windows-latest
     env:
       VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-files;default"
+      VCPKG_TARGET_TRIPLET: x64-windows-ci
+      VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/vcpkg-triplets
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reclaim runner disk
+        shell: pwsh
+        run: |
+          "C: free before: $([math]::Round((Get-PSDrive C).Free / 1GB, 1)) GB"
+          $targets = @(
+            'C:\Android', 'C:\Program Files\Android', 'C:\Program Files (x86)\Android',
+            'C:\Program Files\Microsoft SQL Server', 'C:\Program Files (x86)\Microsoft SQL Server',
+            'C:\Program Files\Microsoft SQL Server Compact Edition', 'C:\Program Files\erl*', 'C:\ghc'
+          )
+          foreach ($t in $targets) { Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue }
+          "C: free after: $([math]::Round((Get-PSDrive C).Free / 1GB, 1)) GB"
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-files
+          key: vcpkg-files-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
+      - name: Prepare vcpkg file store
+        shell: pwsh
+        run: mkdir -Force "${{ github.workspace }}/.vcpkg-files"
+      - name: Configure
+        # vcpkg manifest mode (engine/vcpkg.json) supplies grpc, protobuf and
+        # yaml-cpp so the okaki-engine binary is genuinely built here. The
+        # Release-only overlay triplet keeps the gRPC build inside the
+        # runner's disk/time budget; test asserts stay live via #undef NDEBUG.
+        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  engine-linux:
+    name: Engine build + tests (Linux)
+    runs-on: ubuntu-latest
+    env:
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-files;default"
     steps:
       - uses: actions/checkout@v4
       - name: Restore vcpkg binary cache
@@ -49,20 +88,20 @@ jobs:
           path: ${{ github.workspace }}/.vcpkg-files
           key: vcpkg-files-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
       - name: Prepare vcpkg file store
-        shell: pwsh
-        run: mkdir -Force "${{ github.workspace }}/.vcpkg-files"
-      - name: Configure
-        # vcpkg manifest mode (repo-root vcpkg.json) supplies grpc, protobuf
-        # and yaml-cpp so the okaki-engine binary is genuinely built here.
-        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
-      - name: Build
-        run: cmake --build build --config Debug
-      - name: Test
-        run: ctest --test-dir build -C Debug --output-on-failure
+        run: mkdir -p "${{ github.workspace }}/.vcpkg-files"
+      - name: Build and test
+        # Same vcpkg manifest toolchain as the certified Windows engine build
+        # (design §14.1); apt protobuf ships no CMake package config.
+        run: |
+          cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          cmake --build build
+          ctest --test-dir build --output-on-failure
 
   clang-tidy:
     name: Engine clang-tidy gate
     runs-on: ubuntu-latest
+    needs: engine-linux
     env:
       VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-files;default"
     steps:
@@ -79,12 +118,9 @@ jobs:
       - name: Prepare vcpkg file store
         run: mkdir -p "${{ github.workspace }}/.vcpkg-files"
       - name: Generate compile_commands.json
-        # Same vcpkg manifest toolchain as the certified Windows engine build
-        # (design §14.1); apt protobuf ships no CMake package config.
-        run: |
-          cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
-            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
-          cmake --build build
+        # clang-tidy needs compile_commands.json only, not a compiled build.
+        run: cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
+          -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
       - name: Run clang-tidy over engine sources
         run: |
           mapfile -t SRC < <(find engine -name '*.cpp' -not -path '*/build/*')
