@@ -40,7 +40,6 @@ jobs:
     name: Engine build + tests (CUDA seam ON)
     runs-on: windows-latest
     env:
-      VCPKG_BINARY_SOURCES: "clear;default"
       VCPKG_TARGET_TRIPLET: x64-windows-ci
       VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/vcpkg-triplets
     steps:
@@ -68,18 +67,6 @@ jobs:
           )
           foreach ($t in $targets) { Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue }
           "C: free after: $([math]::Round((Get-PSDrive C).Free / 1GB, 1)) GB"
-      - name: Resolve vcpkg archives dir
-        id: paths
-        shell: pwsh
-        run: |
-          $archives = Join-Path $env:LOCALAPPDATA 'vcpkg\archives'
-          New-Item -ItemType Directory -Force -Path $archives | Out-Null
-          "archives=$archives" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - name: Restore vcpkg binary cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ steps.paths.outputs.archives }}
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
       - name: Configure
         # vcpkg manifest mode (engine/vcpkg.json) supplies grpc, protobuf and
         # yaml-cpp so the okaki-engine binary is genuinely built here. The
@@ -94,18 +81,8 @@ jobs:
   engine-linux:
     name: Engine build + tests (Linux)
     runs-on: ubuntu-latest
-    env:
-      VCPKG_BINARY_SOURCES: "clear;default"
     steps:
       - uses: actions/checkout@v4
-      - name: Restore vcpkg binary cache
-        uses: actions/cache@v4
-        with:
-          # vcpkg's own local binary cache (the "default" provider): vcpkg
-          # writes built archives here, unlike a custom files store that
-          # silently saved nothing in earlier runs.
-          path: ~/.cache/vcpkg/archives
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
       - name: Build and test
         # Same vcpkg manifest toolchain as the certified Windows engine build
         # (design §14.1); apt protobuf ships no CMake package config.
@@ -119,27 +96,27 @@ jobs:
     name: Engine clang-tidy gate
     runs-on: ubuntu-latest
     needs: engine-linux
-    env:
-      VCPKG_BINARY_SOURCES: "clear;default"
     steps:
       - uses: actions/checkout@v4
       - name: Install clang-tidy
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-tidy clang
-      - name: Restore vcpkg binary cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/vcpkg/archives
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
       - name: Generate compile_commands.json
-        # clang-tidy needs compile_commands.json only, not a compiled build.
+        # clang-tidy needs compile_commands.json and the generated headers,
+        # not a compiled engine.
         # Literal block scalar: a plain scalar with backslash continuations
         # folds the line into an escaped-space argument and CMake silently
         # drops the toolchain file (observed in run 46623258576).
         run: |
           cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+      - name: Generate protobuf/gRPC stubs
+        # engine_server.h #includes the generated diagnostics.grpc.pb.h, but
+        # codegen is a build-time target: configure alone leaves tidy with
+        # missing headers (run 46639902142). Building just the proto stub
+        # target is enough for tidy to resolve all symbols.
+        run: cmake --build build --target okaki_engine_proto
       - name: Run clang-tidy over engine sources
         run: |
           mapfile -t SRC < <(find engine -name '*.cpp' -not -path '*/build/*')
