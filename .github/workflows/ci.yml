@@ -59,7 +59,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-tidy clang protobuf-compiler cmake \
-            libgrpc++-dev protobuf-compiler-grpc libyaml-cpp-dev
+            libgrpc++-dev protobuf-compiler-grpc libyaml-cpp-dev \
+            libprotobuf-dev
       - name: Generate compile_commands.json
         run: |
           cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON
