@@ -1,0 +1,7 @@
+[package]
+name = "okakictl"
+description = "Okaki administration CLI, a pure management-API client (design §2.1; PR-063)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true

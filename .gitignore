@@ -1,0 +1,11 @@
+# Rust
+/target/
+
+# CMake
+/engine/build/
+
+# Local verification artifacts
+/build/
+
+# vcpkg downloaded binaries
+/vcpkg_installed/

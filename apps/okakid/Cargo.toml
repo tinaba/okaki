@@ -1,0 +1,7 @@
+[package]
+name = "okakid"
+description = "Okaki control plane daemon (design §3.1; control-plane shell lands in M1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true

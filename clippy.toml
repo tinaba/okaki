@@ -1,0 +1,2 @@
+# Project clippy policy (CI: cargo clippy --all-targets -- -D warnings).
+msrv = "1.85"
