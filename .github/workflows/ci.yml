@@ -39,8 +39,15 @@ jobs:
   engine:
     name: Engine build + tests (CUDA seam ON)
     runs-on: windows-latest
+    env:
+      VCPKG_BINARY_SOURCES: "clear;x-cache,${{ github.workspace }}/.vcpkg-cache;default"
     steps:
       - uses: actions/checkout@v4
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
       - name: Configure
         # vcpkg manifest mode (repo-root vcpkg.json) supplies grpc, protobuf
         # and yaml-cpp so the okaki-engine binary is genuinely built here.
@@ -53,17 +60,25 @@ jobs:
   clang-tidy:
     name: Engine clang-tidy gate
     runs-on: ubuntu-latest
+    env:
+      VCPKG_BINARY_SOURCES: "clear;x-cache,${{ github.workspace }}/.vcpkg-cache;default"
     steps:
       - uses: actions/checkout@v4
-      - name: Install clang-tidy + protoc
+      - name: Install clang-tidy
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-tidy clang protobuf-compiler cmake \
-            libgrpc++-dev protobuf-compiler-grpc libyaml-cpp-dev \
-            libprotobuf-dev
+          sudo apt-get install -y clang-tidy clang
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
       - name: Generate compile_commands.json
+        # Same vcpkg manifest toolchain as the certified Windows engine build
+        # (design §14.1); apt protobuf ships no CMake package config.
         run: |
-          cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON
+          cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
           cmake --build build
       - name: Run clang-tidy over engine sources
         run: |
