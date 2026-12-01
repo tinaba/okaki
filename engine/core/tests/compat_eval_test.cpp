@@ -1,7 +1,11 @@
 // Compatibility evaluator tests (PR-018, RT-COMP-001/002, M2 exit): the
 // driver-spoofing fault corpus reproduces AC-002 fail-closed behavior
 // without a GPU (pure matrix evaluation on injected detections).
+#ifndef NDEBUG
+#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
+#endif
 #include <cassert>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 
@@ -79,7 +83,7 @@ bool load(const char* yaml_text, CompatMatrix* out) {
 
 }  // namespace
 
-int main() {
+int run() {
     CompatMatrix certified;
     load(kCertifiedMatrix, &certified);
     assert(certified.entries().size() == 1);
@@ -180,4 +184,15 @@ int main() {
         assert(!error.empty());
     }
     return 0;
+}
+
+int main() {
+    // Test main never lets exceptions escape (bugprone-exception-escape); a
+    // malformed fixture is a hard failure with the message surfaced.
+    try {
+        return run();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "compat_eval_test: unexpected exception: %s\n", e.what());
+        return 1;
+    }
 }

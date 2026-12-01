@@ -1,3 +1,6 @@
+#ifndef NDEBUG
+#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
+#endif
 #include <cassert>
 #include <string_view>
 

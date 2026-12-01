@@ -1,5 +1,8 @@
 // Handshake boundary policy tests (PR-016, PB-09): every rejection must name
 // OKK-CPV-0001 and every accepted handshake must echo the protocol constants.
+#ifndef NDEBUG
+#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
+#endif
 #include <cassert>
 #include <string>
 

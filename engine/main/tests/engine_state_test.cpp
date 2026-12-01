@@ -1,6 +1,9 @@
 // State machine settle semantics (PR-019): CompatFailClosed vs Ready must be
 // driven purely by the compat decision; the gRPC layer maps these onto the
 // proto enum, so correctness here gates every downstream surface.
+#ifndef NDEBUG
+#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
+#endif
 #include <cassert>
 #include <iostream>
 #include <string>

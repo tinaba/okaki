@@ -1,6 +1,9 @@
 // NVML probe tests (PR-017, PB-03): the probe never aborts on hosts without
 // NVML and reports a stable cached outcome across calls. On the certified
 // RTX 3090 runner (A-3) the same test asserts populated fields.
+#ifndef NDEBUG
+#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
+#endif
 #include <cassert>
 
 #include "okaki/gpu/nvml_probe.h"
