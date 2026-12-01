@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "okaki-engine",
+  "version": "0.0.0",
+  "description": "Okaki runtime core (okaki-engine) dependency manifest; vcpkg manifest mode (design §14.1, D1). Engine runtime dependencies (gRPC/protobuf) are added when the M2 bootstrap wires them; SBOM inputs for OSS-002 flow from this manifest.",
+  "homepage": "https://github.com/tinaba/okaki",
+  "license": "MIT",
+  "dependencies": []
+}

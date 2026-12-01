@@ -1,0 +1,142 @@
+# Backend Operation Capability Matrix — CUDA backend (RT-OP-001..007).
+# Shipped data file validated for schema completeness at load (design §6.x);
+# matrix revision appears in every plan. M0 delivers the schema and the
+# RT-OP-003 coverage skeleton; provider/tolerance/certification values are
+# filled from measured results (M5 kernels, M13 certification), never guessed.
+schema_version: "0.1"
+backend: cuda
+matrix_revision: "0.1-m0-skeleton"
+runtime_profiles: [EXACT, BALANCED, TURBO]
+rows:
+  - operation: gemm
+    provider: pending (vendor cuBLASLt baseline / custom kernels, ARC-002)
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement (NFR-P gates, §13.2)
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: dequantization
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: rmsnorm
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: rope
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: attention
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: softmax
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: activation
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: kv_cache_read
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: kv_cache_write
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: logits_processing
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: sampling
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: n/a (control-plane/CPU side, RT-OP coverage)
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5
+  - operation: tensor_transform
+    provider: pending-measurement
+    data_types: pending-measurement
+    quant_formats: pending-measurement
+    gpu_architectures: [8.6]
+    workspace_limit: pending-measurement
+    cpu_fallback_policy: deny
+    runtime_profile_behavior: {EXACT: pending-measurement, BALANCED: pending-measurement, TURBO: pending-measurement}
+    numerical_tolerance: pending-measurement
+    performance_certification_status: uncertified
+    diagnostic_route: pending-m5

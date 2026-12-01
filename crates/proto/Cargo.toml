@@ -1,0 +1,14 @@
+[package]
+name = "okaki-proto"
+description = "Rust bindings generated from proto/ (single schema source of truth, TF-01)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# Generated code: excluded from coverage/format policy (PR-005 conventions).
+
+[dependencies]
+prost = "0.13"
+
+[build-dependencies]
+prost-build = "0.13"

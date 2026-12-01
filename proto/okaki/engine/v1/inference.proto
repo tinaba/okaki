@@ -1,0 +1,28 @@
+syntax = "proto3";
+package okaki.engine.v1;
+
+// Streaming inference boundary (design Appendix A). Client stream cancellation
+// reclaims KV within the RT-API-007/RT-SRV-009 budget.
+
+message GenerateRequest {
+  string plan_id = 1;
+  string correlation_id = 2;
+  repeated uint32 prompt_tokens = 3;
+  int32 max_new_tokens = 4;
+  float temperature = 5;
+  uint32 top_k = 6;
+  float top_p = 7;
+  // Grammar-constrained decode request (RT-API-008; OD-2 JSON-Schema-first).
+  bool json_schema_mode = 8;
+}
+
+message GenerateDelta {
+  repeated uint32 tokens = 1;
+  bool done = 2;
+  // Mapped finish reason (RT-API-004); empty while streaming.
+  string finish_reason = 3;
+}
+
+service Inference {
+  rpc GenerateStream(GenerateRequest) returns (stream GenerateDelta);
+}

@@ -1,0 +1,116 @@
+# okaki error-code registry — single source of truth (design §5.1).
+#
+# Codes are append-only forever: retiring a code is impossible and variants
+# must never be reused. Retired entries keep their code with `deprecated: true`.
+#
+# Required fields per entry (validated by scripts/gen_errors.py, which also
+# fails CI when a code referenced anywhere is absent here — the drift gate):
+#   code         stable identifier: OKK-<COMPONENT>-<NNNN> or OKK-<COMPONENT>-<SYMBOLIC>
+#   severity     fatal | error | warn
+#   component    uppercase component tag (2-4 chars)
+#   explanation  one user-facing sentence
+#   remediation  one actionable sentence
+#   kb           KB identifier (OKK-KB-NNNN)
+#   http         HTTP status mapping (0 = not surfaced over HTTP)
+#   runbook      operator runbook path (docs/runbooks/*.md) — link gate in CI
+#   requirement  requirement/design traceability reference
+version: 1
+
+# Runbooks for operational states that have no single error code (plan PR-005:
+# quarantine, compatibility fail-closed, thermal/reserve drift). Listed here so
+# the runbook link gate treats them as referenced.
+operational_runbooks:
+  - docs/runbooks/quarantine.md
+  - docs/runbooks/compat-fail-closed.md
+  - docs/runbooks/thermal-reserve-drift.md
+
+errors:
+  - code: OKK-CPV-0001
+    severity: fatal
+    component: CPV
+    explanation: "Startup configuration is invalid or internally inconsistent."
+    remediation: "Run `okakictl config validate` and correct the reported field in the service configuration."
+    kb: OKK-KB-0001
+    http: 500
+    runbook: docs/runbooks/config-invalid.md
+    requirement: "RT-ADMGT-004 (design §5.1)"
+
+  - code: OKK-SEC-0101
+    severity: fatal
+    component: SEC
+    explanation: "The control plane refused to bind a listener outside loopback."
+    remediation: "Set the listen address to a loopback address; remote access requires an explicitly documented reverse-proxy setup."
+    kb: OKK-KB-0002
+    http: 0
+    runbook: docs/runbooks/sec-bind-loopback.md
+    requirement: "SEC-001 (design §4.1)"
+
+  - code: OKK-SVC-0102
+    severity: fatal
+    component: SVC
+    explanation: "A second okakid instance is already holding the service lock."
+    remediation: "Inspect the running service (`okakictl status`); stop the duplicate or the service, then restart."
+    kb: OKK-KB-0003
+    http: 0
+    runbook: docs/runbooks/service-lock-conflict.md
+    requirement: "RT-OP-001 (design §10.4)"
+
+  - code: OKK-ENG-BINARY-MISSING
+    severity: error
+    component: ENG
+    explanation: "The engine image or a required library is absent or unloadable; it was never attempted."
+    remediation: "Reinstall the okaki package or restore the engine binary from installation media; do not copy binaries between machines."
+    kb: OKK-KB-0004
+    http: 503
+    runbook: docs/runbooks/engine-binary-missing.md
+    requirement: "RT-COMP-003/004, PB-05 (design §5.1)"
+
+  - code: OKK-ENG-START-FAILED
+    severity: error
+    component: ENG
+    explanation: "The engine process started but failed initialization before the handshake completed."
+    remediation: "Check the engine event log and driver state; if the failure repeats, export a diagnostic bundle."
+    kb: OKK-KB-0005
+    http: 503
+    runbook: docs/runbooks/engine-start-failed.md
+    requirement: "RT-COMP-003/004, PB-05 (design §5.1)"
+
+  - code: OKK-BOOT-RACE
+    severity: warn
+    component: BOOT
+    explanation: "A same-version engine without a held startup lease was detected and reaped at startup."
+    remediation: "No action expected in normal operation; if persistent, export a diagnostic bundle to identify the spawner."
+    kb: OKK-KB-0006
+    http: 0
+    runbook: docs/runbooks/engine-start-failed.md
+    requirement: "PB-04 supervisor startup lock/lease (design §10.4)"
+
+  - code: OKK-ENG-CRASH
+    severity: error
+    component: ENG
+    explanation: "The engine process exited unexpectedly; the supervisor restart policy was applied."
+    remediation: "Wait for the supervisor restart; if crashes repeat, export a diagnostic bundle including the CrashReport evidence."
+    kb: OKK-KB-0007
+    http: 503
+    runbook: docs/runbooks/engine-crash-hang.md
+    requirement: "RT-COMP-005, PB-08 (design §7.2, §11.3)"
+
+  - code: OKK-ENG-HANG
+    severity: error
+    component: ENG
+    explanation: "The engine missed its heartbeat deadline; it is being treated as unresponsive."
+    remediation: "Check GPU state and queue pressure; if the hang repeats, export a diagnostic bundle including the thermal snapshot."
+    kb: OKK-KB-0008
+    http: 503
+    runbook: docs/runbooks/engine-crash-hang.md
+    requirement: "PB-03, OBS-002 (design §2.4)"
+
+  - code: OKK-SRV-OVERLOADED
+    severity: warn
+    component: SRV
+    explanation: "The bounded request queue is full."
+    remediation: "Retry after the reported Retry-After interval; reduce concurrency or raise the documented queue bound."
+    kb: OKK-KB-0009
+    http: 429
+    runbook: docs/runbooks/queue-overload.md
+    requirement: "RT-SRV-008/012 (design §5.1)"

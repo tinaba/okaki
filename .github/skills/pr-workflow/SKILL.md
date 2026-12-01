@@ -1,6 +1,6 @@
 ---
 name: pr-workflow
-description: Open, verify, merge, and clean up pull requests in the okaki repository following its actual conventions: conventional commits, verbatim PR template, docs governance (requirements.md is the sole normative input), CI gate interpretation, and squash-merge with branch deletion. USE FOR: any okaki pull-request lifecycle step from branch creation to merged main, deciding which self-validations to run before review, interpreting docs.yml/DOC-002 CI results, and gh CLI quirks in this repo. DO NOT USE FOR: judging design content or review dispositions (use the role skills: technical-fellow, escalation-engineer, product-manager, principal-software-engineer) or for editing requirements.md without the DOC-002 traceability trio.
+description: Open, verify, merge, and clean up pull requests in the okaki repository following its actual conventions: conventional commits, verbatim PR template, docs governance (requirements.md is the sole normative input), CI gate interpretation, and squash-merge with branch deletion. USE FOR: any okaki pull-request lifecycle step from branch creation to merged main, stacking per-PR commits on an implementation-milestone branch, running the gate scripts (errors codegen, proto inventory, runbook and matrix validators) locally, deciding which self-validations to run before review, interpreting docs.yml/DOC-002 CI results, and gh CLI quirks in this repo. DO NOT USE FOR: judging design content or review dispositions (use the role skills: technical-fellow, escalation-engineer, product-manager, principal-software-engineer) or for editing requirements.md without the DOC-002 traceability trio.
 ---
 
 # Workflow: Pull request lifecycle (okaki)
@@ -60,7 +60,12 @@ Also verify that every new section/decision identifier referenced in prose (e.g.
   ```
 - `docs.yml` gates: *Requirements lint and export*, *Analyze (python)/CodeQL*, *Requirement traceability policy (DOC-002)*. A `pending` check is a wait, not a failure; `gh pr checks` exits non-zero while anything is pending.
 
-## Merge and cleanup (only with explicit authorization)
+## Merge and cleanup
+
+Per the owner's standing directive (2026-12-01, see project-manager skill),
+milestone PRs are merged on PjM judgment once CI is green and review
+dispositions are recorded — do not wait for per-PR owner authorization.
+Outside that standing grant, merging still requires explicit authorization.
 
 ```bash
 gh pr merge <n> --squash --delete-branch
@@ -83,3 +88,26 @@ gh api repos/tinaba/okaki/git/refs/heads/<branch>  # expect 404: remote branch d
 - Keep the traceability surfaces in sync: `design.md` §17 trace rows and the Appendix C mapping tables must correspond 1:1 with the record IDs in `design-review.md`.
 - Error codes are append-only and must appear in the registry plan (`docs/errors.yaml`) — if a round adds codes, say so in the review statistics.
 - If an adjudication touches a requirements-level contract (e.g. process boundaries under requirements §3.1), the ruling must state that changing it requires a `requirements.md` amendment — and keep `requirements.md` byte-identical in the PR.
+
+## Implementation-milestone commits (from M0)
+
+- Inside a milestone, planned PRs may land as a **stack of per-PR commits** on the app-managed session branch before any PR is opened; each commit is self-contained, conventional-prefixed (`feat:`/`chore:`/`ci:` …), with the PR number in the subject (`feat(ci): … (PR-007)`), independently buildable, and with its gate evidence in the body.
+- Gate scripts to run locally before each commit (they mirror `ci.yml`):
+  ```bash
+  cargo fmt --all -- --check
+  cargo clippy --workspace --all-targets -- -D warnings
+  cargo test --workspace
+  cargo deny check
+  /usr/bin/python3 scripts/gen_errors.py --check
+  bash scripts/proto_inventory.sh | diff -q proto/descriptor-inventory.txt -
+  /usr/bin/python3 scripts/check_runbooks.py
+  /usr/bin/python3 scripts/validate_matrix.py
+  ```
+- Local environment quirks (macOS dev box):
+  - `cargo`/`cargo-deny` need `$HOME/.cargo/bin:/opt/homebrew/bin` on PATH; `cargo-deny` comes from `brew install cargo-deny`.
+  - There is **no `clang-tidy` Homebrew formula**; it ships with `llvm` (keg-only) at `/opt/homebrew/opt/llvm/bin/clang-tidy`.
+  - `pyyaml` is installed only for `/usr/bin/python3` — run the gate scripts with it (`ci.yml` pip-installs with `--break-system-packages` on Ubuntu).
+  - clang-tidy config keys must all be valid; an unknown key prints errors **but exits 0** — check the output, not just the status. Force failure policy on the CLI: `-warnings-as-errors='...' -p <build-dir>`, and exclude generated files (`-not -path '*/build/*'`).
+  - `cargo deny` 0.22.x: no `yanked-warnings` key in `deny.toml`; allow `Unicode-3.0` (needed by `unicode-ident`).
+- The certified-runner job (`[self-hosted, windows, x64, okaki-certified]`) is gated on `vars.CERTIFIED_CI == 'enabled'` plus `workflow_dispatch` so it stays inert until A-3 provisioning lands.
+- Amend on a worktree branch can duplicate commits — after two amends, verify with `git log`; fix with `git reset --soft <parent>` and recommit.

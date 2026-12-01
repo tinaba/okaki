@@ -1,0 +1,5 @@
+# Engine clang-tidy policy (OSS-002 tooling gate; runs in the windows CI job).
+# Baseline: correctness + performance + readability; promoted checks fail CI.
+Checks: 'clang-diagnostic-*,clang-analyzer-*,bugprone-*,performance-*,readability-*,-readability-identifier-naming,-readability-magic-numbers,-bugprone-easily-swappable-parameters'
+WarningsAsErrors: 'clang-analyzer-*,bugprone-*,performance-*'
+HeaderFilterRegex: 'engine/(core|backend)/include/.*'

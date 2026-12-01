@@ -1,0 +1,23 @@
+# Runbooks
+
+Operator procedures for okaki. Every error code in `schema/errors.yaml` names
+its runbook (`runbook:` field), and the CI link gate (development plan PR-005)
+fails if any referenced runbook is missing, if a runbook is orphaned, or if an
+`OKK-*` code appears in code without a registry entry and runbook.
+
+| Runbook | Codes covered |
+|---|---|
+| [config-invalid.md](config-invalid.md) | `OKK-CPV-0001` |
+| [sec-bind-loopback.md](sec-bind-loopback.md) | `OKK-SEC-0101` |
+| [service-lock-conflict.md](service-lock-conflict.md) | `OKK-SVC-0102` |
+| [engine-binary-missing.md](engine-binary-missing.md) | `OKK-ENG-BINARY-MISSING` |
+| [engine-start-failed.md](engine-start-failed.md) | `OKK-ENG-START-FAILED`, `OKK-BOOT-RACE` |
+| [engine-crash-hang.md](engine-crash-hang.md) | `OKK-ENG-CRASH`, `OKK-ENG-HANG` |
+| [queue-overload.md](queue-overload.md) | `OKK-SRV-OVERLOADED` |
+| [quarantine.md](quarantine.md) | operational state (design §7.2.6) |
+| [compat-fail-closed.md](compat-fail-closed.md) | admission marker (REF-008) |
+| [thermal-reserve-drift.md](thermal-reserve-drift.md) | drift events (DOC-004 §5) |
+
+Conventions: each runbook starts with **Codes covered**, then Symptom, Why
+(where non-obvious), Steps, and Escalation. Keep them short, ordered, and
+copy-pasteable.
