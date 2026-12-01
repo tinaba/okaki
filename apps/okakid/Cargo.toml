@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 okaki-config = { path = "../../crates/config", version = "0.0.0" }
+okaki-proto = { path = "../../crates/proto", version = "0.0.0" }
+okaki-supervisor = { path = "../../crates/supervisor", version = "0.0.0" }
 errors = { path = "../../crates/errors", version = "0.0.0" }
 axum = { version = "0.8.4", features = ["json", "macros"] }
 fs2 = "0.4"

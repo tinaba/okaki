@@ -437,3 +437,19 @@ digests everything (REL-006), and no P0 placeholder, waiver, or developer overri
   certified-3090 runner provisioning start decision; REF-005 unverified-license items
   (Anthropic docs page, RustCrypto per-crate, protobuf NOASSERTION); all matrix version
   fields pending-certified-testing until A-3 evidence lands.
+- 0.0.3 — M2 exit (PjM record): PR-016…PR-022 landed — `okaki-engine` bootstrap (gRPC on
+  ephemeral loopback, stdin instance-token, handshake policy fail-closed `OKK-CPV-0001`);
+  NVML probe + Health/Snapshot telemetry; compatibility evaluation vs machine-readable
+  matrix with `COMPAT_FAIL_CLOSED`; Rust `okaki-supervisor` crate (spawn, heartbeat,
+  lifecycle, last-known-good snapshot cache); `/readyz` + status mapped from cached
+  snapshot only; worker lease + orphan reaping + graceful shutdown order
+  engine→control-plane (`OKK-ENG-BINARY-MISSING`); restart policy with exponential
+  backoff, 15-min budget, quarantine, audited confirm-gated
+  `POST /admin/v1/engine/reset` (`OKK-ADM-0001`); boot-window exclusion
+  (`OKK-BOOT-RACE`). Exit criteria met: 5 engine ctest targets + 30 Rust workspace
+  tests green (incl. supervisor integration suite with fake engine); clang-tidy clean;
+  governance gates green (deny, gen-errors, runbooks, proto inventory, matrix);
+  end-to-end smoke of supervisor-managed boot, reset confirm-gate and graceful
+  shutdown verified locally. Open items: NVML path exercised only via fake probe on
+  CI (real-3090 evidence deferred to A-3); Windows CUDA build verification pending
+  on this PR's `engine-windows` job.

@@ -15,6 +15,8 @@ use std::str::FromStr;
 #[serde(deny_unknown_fields)]
 pub struct RootConfig {
     pub service: ServiceConfig,
+    #[serde(default)]
+    pub engine: EngineConfig,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -22,6 +24,22 @@ pub struct RootConfig {
 pub struct ServiceConfig {
     /// Bind address. Must be loopback; enforcement is in the bind layer (PR-010).
     pub bind: String,
+}
+
+/// Engine supervisor knobs (PR-021/022). All optional; the supervisor crate
+/// supplies the defaults. The engine binary is never searched outside the
+/// configured path.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EngineConfig {
+    /// Path to `okaki-engine` (or a test double).
+    pub binary_path: Option<String>,
+    /// Compatibility matrix handed to the engine over stdin bootstrap.
+    pub matrix_path: Option<String>,
+    /// Rolling restart window in seconds (design §10.2).
+    pub restart_window_secs: Option<u64>,
+    /// Maximum restarts allowed inside the window before quarantine.
+    pub restart_budget: Option<u32>,
 }
 
 impl RootConfig {
@@ -36,6 +54,7 @@ impl Default for RootConfig {
             service: ServiceConfig {
                 bind: Self::default_bind().to_owned(),
             },
+            engine: EngineConfig::default(),
         }
     }
 }
@@ -250,6 +269,33 @@ mod tests {
     fn minimal_config_parses() {
         let c = parse("[service]\nbind = \"127.0.0.1:8443\"\n").unwrap();
         assert_eq!(c.service.bind, "127.0.0.1:8443");
+    }
+
+    #[test]
+    fn engine_section_parses() {
+        let c = parse(
+            "[service]\nbind = \"127.0.0.1:8443\"\n\n[engine]\nbinary_path = \"/opt/okaki/okaki-engine\"\nrestart_budget = 5\n",
+        )
+        .unwrap();
+        assert_eq!(
+            c.engine.binary_path.as_deref(),
+            Some("/opt/okaki/okaki-engine")
+        );
+        assert_eq!(c.engine.restart_budget, Some(5));
+        assert_eq!(c.engine.matrix_path, None);
+    }
+
+    #[test]
+    fn engine_section_is_optional() {
+        let c = parse("[service]\nbind = \"127.0.0.1:8443\"\n").unwrap();
+        assert_eq!(c.engine, EngineConfig::default());
+    }
+
+    #[test]
+    fn unknown_engine_key_is_rejected() {
+        let err =
+            parse("[service]\nbind = \"127.0.0.1:8443\"\n\n[engine]\nwarmed = true\n").unwrap_err();
+        assert!(err.contains("unknown field"), "unexpected error: {err}");
     }
 
     #[test]

@@ -25,6 +25,13 @@ if(OKAKI_WARNINGS_AS_ERRORS)
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Werror>
   )
 endif()
+if(MSVC)
+  # gRPC's umbrella header deprecates experimental::IdentityKeyCertPair; MSVC
+  # surfaces C4996 from STL template instantiation in every TU that includes
+  # the generated stubs (gcc does not). Third-party deprecation noise: drop it
+  # project-wide on MSVC only, keeping /WX meaningful for our own code.
+  add_compile_options(/wd4996)
+endif()
 
 add_subdirectory(proto)
 
@@ -33,4 +40,15 @@ add_subdirectory(core)
 
 if(OKAKI_BACKEND_CUDA)
   add_subdirectory(backend/cuda)
+endif()
+
+add_subdirectory(gpu)
+
+# The serving binary needs gRPC service stubs; skip it when gRPC is absent so
+# the message-only core build still configures (CI lint job installs gRPC).
+find_package(gRPC CONFIG QUIET)
+if(gRPC_FOUND)
+  add_subdirectory(main)
+else()
+  message(STATUS "okaki: gRPC not found - okaki-engine binary skipped (install via vcpkg)")
 endif()

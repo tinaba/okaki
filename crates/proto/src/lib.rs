@@ -2,6 +2,8 @@
 
 pub mod engine {
     pub mod v1 {
+        // Generated code: lints here are upstream tonic/prost shape choices.
+        #![allow(clippy::all, clippy::pedantic, clippy::nursery, dead_code)]
         include!(concat!(env!("OUT_DIR"), "/okaki.engine.v1.rs"));
     }
 }

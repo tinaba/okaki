@@ -39,28 +39,84 @@ jobs:
   engine:
     name: Engine build + tests (CUDA seam ON)
     runs-on: windows-latest
+    env:
+      VCPKG_TARGET_TRIPLET: x64-windows-ci
+      VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/vcpkg-triplets
     steps:
       - uses: actions/checkout@v4
+      - name: "Install vcpkg on D drive"
+        shell: pwsh
+        run: |
+          # The image's vcpkg lives on C:\vcpkg; its buildtrees/downloads/pkgs
+          # eventually exhaust C: mid gRPC build even after cleanup. Relocate
+          # vcpkg to D: (same drive as the workspace, large data partition).
+          if (-not (Test-Path D:\vcpkg\bootstrap-vcpkg.bat)) {
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git D:\vcpkg
+            & D:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          }
+          "VCPKG_ROOT=D:\vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_TOOLCHAIN_FILE=D:\vcpkg\scripts\buildsystems\vcpkg.cmake" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Reclaim runner disk
+        shell: pwsh
+        run: |
+          "C: free before: $([math]::Round((Get-PSDrive C).Free / 1GB, 1)) GB"
+          $targets = @(
+            'C:\Android', 'C:\Program Files\Android', 'C:\Program Files (x86)\Android',
+            'C:\Program Files\Microsoft SQL Server', 'C:\Program Files (x86)\Microsoft SQL Server',
+            'C:\Program Files\Microsoft SQL Server Compact Edition', 'C:\Program Files\erl*', 'C:\ghc'
+          )
+          foreach ($t in $targets) { Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue }
+          "C: free after: $([math]::Round((Get-PSDrive C).Free / 1GB, 1)) GB"
       - name: Configure
-        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON
+        # vcpkg manifest mode (engine/vcpkg.json) supplies grpc, protobuf and
+        # yaml-cpp so the okaki-engine binary is genuinely built here. The
+        # Release-only overlay triplet keeps the gRPC build inside the
+        # runner's disk/time budget; test asserts stay live via #undef NDEBUG.
+        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_TOOLCHAIN_FILE"
       - name: Build
-        run: cmake --build build --config Debug
+        run: cmake --build build --config Release
       - name: Test
-        run: ctest --test-dir build -C Debug --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  engine-linux:
+    name: Engine build + tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        # Same vcpkg manifest toolchain as the certified Windows engine build
+        # (design §14.1); apt protobuf ships no CMake package config.
+        run: |
+          cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          cmake --build build
+          ctest --test-dir build --output-on-failure
 
   clang-tidy:
     name: Engine clang-tidy gate
     runs-on: ubuntu-latest
+    needs: engine-linux
     steps:
       - uses: actions/checkout@v4
-      - name: Install clang-tidy + protoc
+      - name: Install clang-tidy
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-tidy clang protobuf-compiler cmake
+          sudo apt-get install -y clang-tidy clang
       - name: Generate compile_commands.json
+        # clang-tidy needs compile_commands.json and the generated headers,
+        # not a compiled engine.
+        # Literal block scalar: a plain scalar with backslash continuations
+        # folds the line into an escaped-space argument and CMake silently
+        # drops the toolchain file (observed in run 46623258576).
         run: |
-          cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON
-          cmake --build build
+          cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+      - name: Generate protobuf/gRPC stubs
+        # engine_server.h #includes the generated diagnostics.grpc.pb.h, but
+        # codegen is a build-time target: configure alone leaves tidy with
+        # missing headers (run 46639902142). Building just the proto stub
+        # target is enough for tidy to resolve all symbols.
+        run: cmake --build build --target okaki_engine_proto
       - name: Run clang-tidy over engine sources
         run: |
           mapfile -t SRC < <(find engine -name '*.cpp' -not -path '*/build/*')

@@ -8,4 +8,5 @@
 /build/
 
 # vcpkg downloaded binaries
-/vcpkg_installed/
+.vcpkg_installed/
+/.vcpkg-files/

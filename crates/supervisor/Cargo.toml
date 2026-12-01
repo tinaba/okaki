@@ -1,0 +1,23 @@
+[package]
+name = "okaki-supervisor"
+description = "Engine process lifecycle: spawn, handshake, heartbeat, restart policy, quarantine (PR-016..PR-022)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+okaki-errors = { path = "../errors", package = "errors", version = "0.0.0" }
+okaki-proto = { path = "../proto", version = "0.0.0" }
+prost.workspace = true
+serde = { workspace = true }
+tokio.workspace = true
+tonic.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "fake-engine"
+path = "src/bin/fake_engine.rs"
