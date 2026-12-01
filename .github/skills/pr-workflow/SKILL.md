@@ -60,7 +60,12 @@ Also verify that every new section/decision identifier referenced in prose (e.g.
   ```
 - `docs.yml` gates: *Requirements lint and export*, *Analyze (python)/CodeQL*, *Requirement traceability policy (DOC-002)*. A `pending` check is a wait, not a failure; `gh pr checks` exits non-zero while anything is pending.
 
-## Merge and cleanup (only with explicit authorization)
+## Merge and cleanup
+
+Per the owner's standing directive (2026-12-01, see project-manager skill),
+milestone PRs are merged on PjM judgment once CI is green and review
+dispositions are recorded — do not wait for per-PR owner authorization.
+Outside that standing grant, merging still requires explicit authorization.
 
 ```bash
 gh pr merge <n> --squash --delete-branch
