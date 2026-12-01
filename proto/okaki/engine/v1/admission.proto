@@ -1,0 +1,90 @@
+syntax = "proto3";
+package okaki.engine.v1;
+
+// Admission planning boundary (design Appendix A, §6). The AdmissionResult
+// shape mirrors requirements Appendix A.3 (RT-ADM-001..008).
+
+enum RuntimeProfile {
+  RUNTIME_PROFILE_UNSPECIFIED = 0;
+  RUNTIME_PROFILE_EXACT = 1;
+  RUNTIME_PROFILE_PERFORMANCE = 2;
+  RUNTIME_PROFILE_CAPACITY = 3;
+  RUNTIME_PROFILE_BEST_EFFORT = 4;
+  RUNTIME_PROFILE_MANUAL = 5;
+}
+
+enum ExecutionClass {
+  EXECUTION_CLASS_UNSPECIFIED = 0;
+  EXECUTION_CLASS_FULL_GPU = 1;
+  EXECUTION_CLASS_GPU_RAM_HYBRID = 2;
+  EXECUTION_CLASS_CPU_RAM = 3;
+  EXECUTION_CLASS_NOT_RUNNABLE = 4;
+}
+
+message QualityChange {
+  string kind = 1;
+  string field = 2;
+  string from_value = 3;
+  string to_value = 4;
+  string rationale = 5;
+}
+
+// Structured advisory, per RT-ADM-008: identical rendering in CLI and API.
+message Advisory {
+  string suggestion_kind = 1;
+  string field = 2;
+  string target_value = 3;
+  string expected_effect = 4;
+  string kb_id = 5;
+}
+
+message AdmissionRequest {
+  string model_id = 1;
+  RuntimeProfile runtime_profile = 2;
+  int64 context_limit_tokens = 3;
+  int64 slots = 4;
+}
+
+message AdmissionResult {
+  string plan_id = 1;
+  // sha256 hex of the canonical-JSON plan (RT-ADM-003).
+  string plan_digest = 2;
+  string model_revision = 3;
+  RuntimeProfile runtime_profile = 4;
+  ExecutionClass execution_class = 5;
+  string backend = 6;
+  // sha256 hex of the hardware snapshot used for planning (RT-ADM-005).
+  string hardware_snapshot_digest = 7;
+  string capability_matrix_revision = 8;
+  int64 gpu_layers = 9;
+  int64 cpu_layers = 10;
+  int64 estimated_peak_vram_bytes = 11;
+  int64 estimated_peak_ram_bytes = 12;
+  int64 kv_cache_bytes = 13;
+  int64 workspace_bytes = 14;
+  int64 slots = 15;
+  int64 context_limit_tokens = 16;
+  repeated QualityChange quality_changes = 17;
+  repeated Advisory advisories = 18;
+  // Present when the plan is rejected or degraded (PM-03 limiting resource).
+  string limiting_resource = 19;
+  string created_at = 20;
+}
+
+message ApplyRequest {
+  string plan_id = 1;
+  string plan_digest = 2;
+  // Digest of the hardware snapshot the client last saw; mismatch rejects.
+  string expected_hardware_snapshot_digest = 3;
+}
+
+message ApplyResult {
+  bool accepted = 1;
+  // Populated on rejection; carries the registry code text (RT-ADM-004).
+  string rejection_reason = 2;
+}
+
+service Admission {
+  rpc DryRun(AdmissionRequest) returns (AdmissionResult);
+  rpc Apply(ApplyRequest) returns (ApplyResult);
+}

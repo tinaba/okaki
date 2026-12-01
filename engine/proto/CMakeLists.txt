@@ -1,0 +1,32 @@
+# C++ codegen from the shared schema (design §14.1: single source of truth,
+# TF-01 companion). Message classes only in M0; gRPC service stubs arrive with
+# the M2 bootstrap once the grpc vcpkg dependency is declared.
+#
+# Requires protobuf (vcpkg on the certified windows runner, system on dev
+# hosts). If protobuf is unavailable the target is skipped with a status
+# message; CI always installs it, so a missing package fails the CI build.
+find_package(protobuf CONFIG QUIET)
+if(NOT protobuf_FOUND)
+  message(STATUS "okaki: protobuf not found - okaki_engine_proto skipped (install via vcpkg)")
+  return()
+endif()
+
+set(OKAKI_PROTO_FILES
+  ${OKAKI_PROTO_ROOT}/okaki/engine/v1/lifecycle.proto
+  ${OKAKI_PROTO_ROOT}/okaki/engine/v1/admission.proto
+  ${OKAKI_PROTO_ROOT}/okaki/engine/v1/inference.proto
+  ${OKAKI_PROTO_ROOT}/okaki/engine/v1/diagnostics.proto
+)
+
+add_library(okaki_engine_proto STATIC)
+target_include_directories(okaki_engine_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_features(okaki_engine_proto PUBLIC cxx_std_20)
+target_link_libraries(okaki_engine_proto PUBLIC protobuf::libprotobuf)
+# Generated code is machine output: silence third-party-style warnings.
+target_compile_options(okaki_engine_proto PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/wd4100 /wd4244>
+                                                   $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w>)
+protobuf_generate(TARGET okaki_engine_proto LANGUAGE CPP
+  PROTOS ${OKAKI_PROTO_FILES}
+  IMPORT_DIRS ${OKAKI_PROTO_ROOT}
+  GENERATE_EXTENSIONS .pb.h .pb.cc
+  OUT_VAR OKAKI_PROTO_GEN_HDRS)

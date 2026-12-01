@@ -1,0 +1,47 @@
+syntax = "proto3";
+package okaki.engine.v1;
+
+// Diagnostics and health boundary (design Appendix A, PB-03). Snapshot is the
+// sole GPU/NVML state path to the control plane and is cached by the
+// supervisor for offline diagnostic bundles (OBS-005, EE-01).
+
+enum EngineState {
+  ENGINE_STATE_UNSPECIFIED = 0;
+  ENGINE_STATE_STARTING = 1;
+  ENGINE_STATE_READY = 2;
+  ENGINE_STATE_DEGRADED = 3;
+  ENGINE_STATE_COMPAT_FAIL_CLOSED = 4;
+}
+
+message NvmlSnapshot {
+  string gpu_uuid = 1;
+  string driver_version = 2;
+  uint64 free_memory_bytes = 3;
+  uint32 temperature_celsius = 4;
+  uint32 power_usage_milliwatts = 5;
+}
+
+message EngineHealth {
+  EngineState state = 1;
+  // Compatibility decision text with detected/expected versions (RT-COMP-004).
+  string compat_decision = 2;
+  // diag-routes per-operation route names (RT-OP-006).
+  repeated string active_routes = 3;
+  NvmlSnapshot nvml = 4;
+  // Certification watermark surfaced to the console banner (PM-04).
+  string certification_watermark = 5;
+}
+
+message EngineSnapshot {
+  EngineHealth health = 1;
+  uint64 snapshot_unix_ms = 2;
+  uint64 last_heartbeat_unix_ms = 3;
+}
+
+service Diagnostics {
+  rpc Health(HealthRequest) returns (EngineHealth);
+  rpc Snapshot(SnapshotRequest) returns (EngineSnapshot);
+}
+
+message HealthRequest {}
+message SnapshotRequest {}

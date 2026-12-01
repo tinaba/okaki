@@ -9,6 +9,7 @@ members = [
     "crates/errors",
     "crates/api-types",
     "crates/config",
+    "crates/proto",
 ]
 
 [workspace.package]
