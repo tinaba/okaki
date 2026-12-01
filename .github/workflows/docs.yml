@@ -19,8 +19,33 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Changed-area filter
+    runs-on: ubuntu-latest
+    outputs:
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changed areas
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          # Conservative fallback (no/unreachable diff base): run all gates.
+          if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! diff_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"; then
+            echo "::notice::No usable diff base; running all gates."
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$diff_files" | bash scripts/ci_paths.sh docs
+          fi
+
   requirements:
     name: Requirements lint and export
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -53,7 +78,8 @@ jobs:
 
   pull-request-policy:
     name: Requirement traceability policy (DOC-002)
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

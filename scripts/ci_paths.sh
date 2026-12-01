@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Changed-area detection for path-gated CI (ci.yml, docs.yml).
+#
+# Usage: scripts/ci_paths.sh <workflow> < changed-paths.txt
+#   <workflow>  "ci" or "docs" - only the calling workflow's own changes
+#               force all areas on (self-modification guard).
+#
+# Reads a newline-separated list of repository-relative changed paths on
+# stdin and writes "<area>=true|false" lines to $GITHUB_OUTPUT (stdout if
+# unset), for the areas: rust deny engine codegen docs.
+#
+# Rationale: the build-heavy gates (Windows/Linux engine builds with vcpkg
+# gRPC, clang-tidy, Rust workspace tests) dominate Actions minutes, so the
+# jobs consume these outputs as `if:` conditions and skip when their area
+# is untouched by the push/PR. Skipped jobs still satisfy required checks.
+# Any change to the calling workflow or to this script flips every area to
+# true, so CI can never loosen its own gates while bypassing them.
+set -euo pipefail
+
+workflow="${1:-ci}"
+out="${GITHUB_OUTPUT:-/dev/stdout}"
+
+changed="$(mktemp)"; trap 'rm -f "$changed"' EXIT
+cat > "$changed"
+
+# Root-anchored grep -E patterns per area. Areas overlap where a build
+# genuinely consumes the input (e.g. proto/ feeds both toolchains).
+pattern_for() {
+  case "$1" in
+    rust)    printf '%s\n' '^Cargo\.(toml|lock)$|^apps/|^crates/|^rust-(toolchain|fmt)\.toml$|^clippy\.toml$|^proto/' ;;
+    deny)    printf '%s\n' '^Cargo\.(toml|lock)$|^deny\.toml$' ;;
+    engine)  printf '%s\n' '^engine/|^proto/|^\.github/vcpkg-triplets/' ;;
+    codegen) printf '%s\n' '^proto/|^schema/|^docs/errors\.md$|^docs/runbooks/|^crates/errors/src/codes\.rs$|^engine/core/include/okaki/error_codes\.h$|^scripts/(gen_errors\.py|proto_inventory\.sh|check_runbooks\.py|validate_matrix\.py)$' ;;
+    docs)    printf '%s\n' '^docs/requirements\.md$|^scripts/(validate_requirements\.py|pr_policy\.sh)$' ;;
+    ci)      printf '%s\n' "^\.github/workflows/${workflow}\.yml$|^scripts/ci_paths\.sh$" ;;
+    *)       printf 'unknown area: %s\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+areas="rust deny engine codegen docs"
+
+# Self-modification guard: editing the workflow or this filter runs the
+# full gate set on that change, so gate rules cannot be weakened silently.
+if grep -qE "$(pattern_for ci)" "$changed"; then
+  for area in $areas; do printf '%s=true\n' "$area" >> "$out"; done
+  exit 0
+fi
+
+for area in $areas; do
+  if grep -qE "$(pattern_for "$area")" "$changed"; then
+    printf '%s=true\n' "$area" >> "$out"
+  else
+    printf '%s=false\n' "$area" >> "$out"
+  fi
+done
