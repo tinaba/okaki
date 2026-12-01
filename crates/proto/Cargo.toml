@@ -8,7 +8,9 @@ repository.workspace = true
 # Generated code: excluded from coverage/format policy (PR-005 conventions).
 
 [dependencies]
-prost = "0.13"
+prost.workspace = true
+tonic.workspace = true
 
 [build-dependencies]
 prost-build = "0.13"
+tonic-build = "0.13"

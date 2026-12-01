@@ -29,6 +29,9 @@ fn main() -> io::Result<()> {
     }
     files.sort();
 
-    prost_build::compile_protos(&files, &[&proto_root])?;
+    tonic_build::configure()
+        .build_client(true)
+        .build_server(true)
+        .compile_protos(&files, &[&proto_root])?;
     Ok(())
 }
