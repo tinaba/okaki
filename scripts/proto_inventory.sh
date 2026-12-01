@@ -25,6 +25,6 @@ protoc --proto_path="$repo_root/proto" --include_imports \
 
 protoc --decode=google.protobuf.FileDescriptorSet \
        google/protobuf/descriptor.proto < "$tmp/all.desc" \
-  | grep -E '^\s*(name|json_name):' \
-  | sed -E 's/^\s*//; s/:\s*"/ /; s/"$//' \
+  | grep -E '^[[:space:]]*(name|json_name):' \
+  | sed -E 's/^[[:space:]]+//; s/:[[:space:]]*"/ /; s/"$//' \
   | sort -u
