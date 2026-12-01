@@ -85,7 +85,7 @@ jobs:
           echo "${PROTOC_SHA256}  protoc-${PROTOC_VERSION}-linux-x86_64.zip" | sha256sum -c
           unzip -q "protoc-${PROTOC_VERSION}-linux-x86_64.zip" -d "$HOME/protoc"
           echo "$HOME/protoc/bin" >> "$GITHUB_PATH"
-          protoc --version
+          "$HOME/protoc/bin/protoc" --version
           sudo apt-get update
           sudo apt-get install -y python3-pip
           python3 -m pip install --break-system-packages pyyaml
