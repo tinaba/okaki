@@ -15,10 +15,17 @@
 # is untouched by the push/PR. Skipped jobs still satisfy required checks.
 # Any change to the calling workflow or to this script flips every area to
 # true, so CI can never loosen its own gates while bypassing them.
+#
+# Visibility: the changed paths, top-level directories, and the per-area
+# verdicts are echoed to the step log, and a verdict table is appended to
+# $GITHUB_STEP_SUMMARY when set (i.e. inside Actions), so reviewers can
+# confirm from the "Changed-area filter" job which directories were checked
+# and why each gate ran or was skipped.
 set -euo pipefail
 
 workflow="${1:-ci}"
 out="${GITHUB_OUTPUT:-/dev/stdout}"
+summary="${GITHUB_STEP_SUMMARY:-}"
 
 changed="$(mktemp)"; trap 'rm -f "$changed"' EXIT
 cat > "$changed"
@@ -39,17 +46,59 @@ pattern_for() {
 
 areas="rust deny engine codegen docs"
 
-# Self-modification guard: editing the workflow or this filter runs the
-# full gate set on that change, so gate rules cannot be weakened silently.
+# --- visibility: what was inspected ----------------------------------------
+count="$(wc -l < "$changed" | tr -d '[:space:]')"
+echo "=== Changed-area filter (workflow: ${workflow}) ==="
+if [ -n "${BASE_SHA:-}" ]; then
+  echo "diff base: ${BASE_SHA:0:7}..${HEAD_SHA:0:7}"
+fi
+echo "changed paths (${count}):"
+sed 's/^/- /' "$changed"
+top="$(cut -d/ -f1 "$changed" | sort -u | tr '\n' ' ' | sed 's/ *$//')"
+echo "top-level directories: ${top:-<none>}"
+
+# --- verdicts ---------------------------------------------------------------
+guard_hit=0
 if grep -qE "$(pattern_for ci)" "$changed"; then
-  for area in $areas; do printf '%s=true\n' "$area" >> "$out"; done
-  exit 0
+  guard_hit=1
+  echo "::notice::Workflow/filter self-modification detected; running all gates."
 fi
 
+rows=""
 for area in $areas; do
-  if grep -qE "$(pattern_for "$area")" "$changed"; then
-    printf '%s=true\n' "$area" >> "$out"
+  if [ "$guard_hit" -eq 1 ] || grep -qE "$(pattern_for "$area")" "$changed"; then
+    verdict=true
   else
-    printf '%s=false\n' "$area" >> "$out"
+    verdict=false
   fi
+  printf '%s=%s\n' "$area" "$verdict" >> "$out"
+  if [ "$verdict" = true ]; then decision="**run**"; else decision="skip"; fi
+  rows="${rows}| ${area} | ${decision} |
+"
 done
+
+# --- visibility: step summary ----------------------------------------------
+if [ -n "$summary" ]; then
+  {
+    echo "### Changed-area filter (${workflow})"
+    echo
+    echo "Changed paths (${count}):"
+    if [ "$count" -le 50 ]; then
+      sed 's/^/- /' "$changed"
+    else
+      head -50 "$changed" | sed 's/^/- /'
+      echo "- ... and $((count - 50)) more"
+    fi
+    echo
+    echo "Top-level directories: \`${top:-<none>}\`"
+    echo
+    echo "| Area | Verdict |"
+    echo "| ---- | ------- |"
+    printf '%s' "$rows"
+    if [ "$guard_hit" -eq 1 ]; then
+      echo
+      echo "> Self-modification guard: the calling workflow or this filter was"
+      echo "> changed, so **all** gates ran regardless of area matches."
+    fi
+  } >> "$summary"
+fi
