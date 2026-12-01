@@ -25,6 +25,13 @@ if(OKAKI_WARNINGS_AS_ERRORS)
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Werror>
   )
 endif()
+if(MSVC)
+  # gRPC's umbrella header deprecates experimental::IdentityKeyCertPair; MSVC
+  # surfaces C4996 from STL template instantiation in every TU that includes
+  # the generated stubs (gcc does not). Third-party deprecation noise: drop it
+  # project-wide on MSVC only, keeping /WX meaningful for our own code.
+  add_compile_options(/wd4996)
+endif()
 
 add_subdirectory(proto)
 
