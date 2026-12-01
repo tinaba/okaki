@@ -97,6 +97,7 @@ mod tests {
         assert_eq!(spec.http, 429);
         assert_eq!(spec.kb, "OKK-KB-0009");
         assert!(spec.runbook.starts_with("docs/runbooks/"));
+        // runbook-gate: exempt (intentionally unregistered negative-test literal)
         assert_eq!(lookup("OKK-NOPE-9999"), None);
     }
 

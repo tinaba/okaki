@@ -15,6 +15,15 @@
 #   runbook      operator runbook path (docs/runbooks/*.md) — link gate in CI
 #   requirement  requirement/design traceability reference
 version: 1
+
+# Runbooks for operational states that have no single error code (plan PR-005:
+# quarantine, compatibility fail-closed, thermal/reserve drift). Listed here so
+# the runbook link gate treats them as referenced.
+operational_runbooks:
+  - docs/runbooks/quarantine.md
+  - docs/runbooks/compat-fail-closed.md
+  - docs/runbooks/thermal-reserve-drift.md
+
 errors:
   - code: OKK-CPV-0001
     severity: fatal
