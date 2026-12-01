@@ -5,11 +5,12 @@ planning, and audited runtime model.
 
 ## Current status
 
-The repository is currently in the M0 foundation-and-governance milestone. The core M0
-artifacts are in place, but the product is not yet a runnable control plane or inference
-runtime.
+The repository has completed the M0 foundation-and-governance work and now includes the
+M1 control-plane shell baseline. The daemon can load a strict loopback-only config, hold a
+single-instance startup lock, write a hash-chained audit trail, and answer the health/ready
+endpoints from memory-resident status while remaining fail-closed for non-loopback binds.
 
-Completed M0 scope includes:
+Completed M0 + M1 scope includes:
 
 - Rust workspace scaffold for the control-plane and administration CLI
 - CMake/vcpkg scaffold for the C++ engine toolchain
@@ -18,10 +19,12 @@ Completed M0 scope includes:
 - governance docs, runbook structure, and reference records
 - CI gating for formatting, linting, codegen drift, and requirements validation
 - compatibility/capability schema definitions for future runtime validation
+- strict config parsing and default-path bootstrap for `okakid`
+- loopback-only bind enforcement and single-instance startup locking
+- audit log storage with append/chained integrity metadata
+- health, ready, and version endpoints with correlation and certification headers
 
-The project is currently between M0 and M1: the shell, engine bootstrap, compatibility
-checks, model ingest, and actual inference paths are still to be implemented in subsequent
-milestones.
+The project is now positioned to advance to the M2 engine bootstrap and compatibility gate.
 
 ## Project intent
 
