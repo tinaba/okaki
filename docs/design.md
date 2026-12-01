@@ -1,10 +1,10 @@
 # Okaki LLM Inference Engine — Basic Design Document
 
-**Version:** 0.0.2  
-**Status:** Reviewed — role review dispositions applied (see `docs/design-review.md`); pending next-gate re-review  
+**Version:** 0.0.3  
+**Status:** Reviewed — role review dispositions applied (see `docs/design-review.md`); unified-view process-boundary adjudication applied (Round 3, PB-01…PB-11)  
 **Normative language:** English (per requirements §1.2)  
 **Normative input:** `docs/requirements.md` v0.0.1 plus the functional requirements addendum below  
-**Change history:** 0.0.1 — initial basic design by Principal Software Engineer; 0.0.2 — review findings applied (TF-01/02/03/04, EE-01/02/03(P1)/04/05(P1), PM-01/02/03/04; PM-05 and TF-05 rejected with rationale in `docs/design-review.md`)
+**Change history:** 0.0.1 — initial basic design by Principal Software Engineer; 0.0.2 — review findings applied (TF-01/02/03/04, EE-01/02/03(P1)/04/05(P1), PM-01/02/03/04; PM-05 and TF-05 rejected with rationale in `docs/design-review.md`); 0.0.3 — unified-view process-boundary adjudication applied (PB-01…PB-11: split retained and full merge rejected; NVML single ownership; control-plane answer-path independence; startup bind ordering; engine-startup failure taxonomy; startup lock/lease + §10.4 lifecycle; MSI stop order; status and bundle surfaces; handshake boundary-invariance; runbook/registry planning; single-binary role re-exec deferred behind gates)
 
 ## 0. Functional Requirements Addendum Mapping
 
@@ -37,7 +37,7 @@ Multi-GPU execution, model splitting, non-loopback certified exposure, NVMe-depe
 |---|---|---|
 | `okakid.exe` | Rust | Control plane daemon: supervises the engine process; hosts the inference API, management API, web console static assets, model acquisition, registry, audit, metrics, and diagnostics. Single long-lived service. |
 | `okaki-engine.exe` | C++20 | Runtime Core + NVIDIA Backend Adapter, running as a failure-isolated worker process (§3.1 "Worker Processes"). Exactly one engine process is active by default in the first release. |
-| `okakictl.exe` | Rust | Administration CLI. Thin client of the management API; no privileged in-process path (ADD-2, RT-ADMGT-004). |
+| `okakictl.exe` | Rust | Administration CLI. Thin client of the management API; no privileged in-process path (design invariant under ADD-2 — see `docs/design-review.md` PB-11; RT-ADMGT-004 governs its status/error codes). |
 | `okaki-web` | Rust → WebAssembly | Web administration console (CSR SPA). Static assets embedded in/served by `okakid`. Pure API client, zero business logic. |
 
 ### 2.2 Deployment topology
@@ -77,6 +77,8 @@ graph LR
 - `okakid` binds **only** `127.0.0.1` (inference) and `127.0.0.1` (management, separate address/port configurable for future separation — RT-ADMGT-005, SEC-001/002/004).
 - The engine binds only `127.0.0.1` on a kernel-assigned ephemeral port; it is reachable only by `okakid` holding the instance token (D5).
 - Process ownership: `okakid` spawns and monitors the engine; the engine never spawns `okakid`. Engine death never brings down the control plane (RT-COMP-006).
+- **NVML single ownership:** NVML is linked and queried only by `okaki-engine`. All control-plane GPU surfaces (metrics, `/admin/v1/gpu`, web console, bundles) consume the engine's `Snapshot`/`Health` responses (§5.2, Appendix A), cached with freshness stamps. No control-plane code path links NVML (Round 3, PB-03).
+- **Single startup lock and worker lease:** `okakid` holds a named system mutex for its installation while running; the supervisor records a worker lease (PID + process start time) for each engine it spawns. On startup `okakid` reaps same-version engine processes not covered by a live lease (§10.4) — orphaned engines otherwise double-charge VRAM and corrupt worker counters (RT-MEM-003 class, OBS-001).
 
 ### 2.3 Startup sequence
 
@@ -85,14 +87,14 @@ graph LR
 3. `okakid` spawns the engine with an instance token (via process stdin, never command line — SEC-005) and the compatibility matrix location.
 4. Engine initializes: NVML enumeration → CUDA driver/runtime/cuBLASLt/NVML version validation against the machine-readable compatibility matrix (RT-BE-005, RT-COMP-001); handshake with `okakid` (version + capabilities).
    - Uncertified combination → engine reports `COMPAT_FAIL_CLOSED`; model load disabled; health, CLI, diagnostics, and management API remain fully available (RT-COMP-002/003/004, AC-002).
-5. Engine reaches `READY`; optionally auto-loads the default model alias after an admission plan.
-6. `okakid` exposes HTTP; `GET /readyz` reports `healthy | degraded | not_ready` (RT-COMP-008).
+5. `okakid` binds HTTP and begins serving `GET /healthz` / `GET /readyz` **before** the engine reaches `READY` or `COMPAT_FAIL_CLOSED`; until then `/readyz` reports `not_ready` answered from memory-resident state only — HTTP availability never waits on the engine, NVML, or a boot deadline (answer path: §5.1; Round 3, PB-04).
+6. Engine reaches `READY` or `COMPAT_FAIL_CLOSED`; `/readyz` reflects it (`healthy | degraded | not_ready`, RT-COMP-008). When configured, the default model alias is auto-loaded after `READY` via an admission plan. An engine launch still failing after the boot deadline falls under the normal restart/quarantine policy (§10.2, `OKK-BOOT-RACE`).
 
 ### 2.4 Lifecycle states
 
 Control plane: `STOPPED → STARTING → READY(compat_ok) → READY(degraded) → COMPAT_FAIL_CLOSED → STOPPING`.  
 Engine process: `INITIALIZING → COMPAT_FAIL_CLOSED | READY | LOADING | LOADED | DEGRADED | TERMINATED`.  
-A `DEGRADED` state (e.g., GPU temperature/power limit breach, display-reserve drift, repeated soft faults) is distinct from `not_ready`/`COMPAT_FAIL_CLOSED`; both are exported to `/readyz`, metrics, CLI, and web console (RT-COMP-008, RT-COMP-004).
+A `DEGRADED` state (e.g., GPU temperature/power limit breach, display-reserve drift, repeated soft faults) is distinct from `not_ready`/`COMPAT_FAIL_CLOSED`; both are exported to `/readyz`, metrics, CLI, and web console (RT-COMP-008, RT-COMP-004). A stall originating in GPU/NVML work marks the engine `DEGRADED` and blocks **only new model loads and admission operations**; health endpoints, CLI, and the management API keep answering from cached state within their latency budgets (§5.1, §5.2, PB-04).
 
 ## 3. Component Design
 
@@ -105,14 +107,14 @@ A `DEGRADED` state (e.g., GPU temperature/power limit breach, display-reserve dr
 | `compat` | Loads/validates the machine-readable compatibility matrix; renders diagnostics with detected vs. expected versions and remediation; developer-mode override handling (certification-invalidating, audited) | RT-COMP-* |
 | `models` | Acquisition orchestrator: immutable revision resolution, pre-download capacity/format/license/auth evaluation, staging area, resume-safe downloads, SHA-256 verification, atomic manifest commit, stale staging cleanup, gated-model credential handling (env/interactive only; never persisted), remote code execution permanently disabled | RT-MOD-* |
 | `registry` | SQLite-backed model registry (immutable revisions, aliases, manifests), plan history, audit writer | RT-MOD-011/012, SEC-008 |
-| `supervisor` | Engine spawn/monitor/restart policy, instance token, heartbeat, last-known-good engine snapshot cache for diagnostics | RT-COMP-* |
-| `diag` | Metrics aggregation + Prometheus text endpoint; log pipeline with stable event codes; diagnostic bundle builder (bounded time/size, secret redaction, works without a live engine using cached engine snapshots) | OBS-* |
+| `supervisor` | Engine spawn/monitor/restart policy, instance token, heartbeat, last-known-good engine snapshot cache for diagnostics; holds the startup lock and worker lease, reaps unleased same-version engines at startup (§10.4) | RT-COMP-* |
+| `diag` | Metrics aggregation + Prometheus text endpoint; log pipeline with stable event codes; diagnostic bundle builder (bounded time/size, secret redaction, works without a live engine using cached engine snapshots); GPU-derived gauges served from the engine-snapshot cache, never from a direct NVML call (PB-03) | OBS-* |
 
 ### 3.2 Runtime Core (`okaki-engine`, C++)
 
 | Module | Responsibilities | Key requirements |
 |---|---|---|
-| `gpu/init` | NVML enumeration (GPU UUID first-class identity — RT-BE-004), CUDA context creation, version validation, pinned-memory pool | RT-BE-* |
+| `gpu/init` | NVML initialization and enumeration — the engine is the **sole NVML link owner** in the process tree (Round 3, PB-03); GPU UUID first-class identity (RT-BE-004), CUDA context creation, version validation, pinned-memory pool | RT-BE-* |
 | `loader` | Independent GGUF reader per the public GGUF file-format specification; bounded, hardened parsing (SEC-006); metadata extraction (architecture, quantization, tokenizer, chat template); tokenizer load; chat-template capability check (§7.3) | RT-MOD-*, SEC-006 |
 | `planner` | Admission planning: execution-class classification, placement search, memory budget model (§6), capability-matrix gate, immutable plan digest | RT-MEM-*, RT-ADM-*, RT-OP-004 |
 | `scheduler` | Bounded request queue (default 128, configurable in documented safe range), FIFO-with-aging fairness within priority classes, timeout (default 30 s), overload decisions surfaced to control plane with load estimates for `Retry-After`, re-admission gate on slot/context changes | RT-SRV-* |
@@ -120,7 +122,7 @@ A `DEGRADED` state (e.g., GPU temperature/power limit breach, display-reserve dr
 | `kv` | Paged KV-cache block manager sized by admission; format tracked as admission input so format change invalidates plans (RT-ADM-007) | RT-SRV-002, RT-MEM-* |
 | `exec` | Layer-execution loop honoring GPU/CPU contiguous placement (RT-MEM-001/002); attention, dequant, norm, RoPE, elementwise, logits; CUDA streams and async transfers | RT-MEM-*, RT-OP-* |
 | `sample` | Sampling (greedy, temperature, top-k/p) and grammar/JSON-Schema constrained decoding; enforce-or-reject before generation | RT-API-008 |
-| `backend` | Backend abstraction interface + cuBLASLt GEMM foundation + NVML telemetry source; vendor types isolated here (ARC-003/004); algorithm-selection cache keyed exactly per RT-BE-009/010 | ARC-*, RT-BE-* |
+| `backend` | Backend abstraction interface + cuBLASLt GEMM foundation + NVML telemetry source (fed by `gpu/init`, the single NVML owner; relayed to the control plane only via `Snapshot`, Appendix A); vendor types isolated here (ARC-003/004); algorithm-selection cache keyed exactly per RT-BE-009/010 | ARC-*, RT-BE-* |
 | `diag-routes` | Per-operation-class route reporter consumed by control-plane diagnostics (no per-token logging) | RT-OP-006 |
 
 ### 3.3 Extension points retained (not implemented)
@@ -152,7 +154,7 @@ Console rendering requirements (review PM-03/PM-04, EE-02): (a) the admission vi
 | Concern | Choice | Order position | Status |
 |---|---|---|---|
 | GEMM | cuBLASLt | Vendor | Baseline certified (RT-BE-003) |
-| GPU telemetry | NVML | Vendor | Baseline certified (RT-BE-004) |
+| GPU telemetry | NVML | Vendor | Baseline certified (RT-BE-004); linked by `okaki-engine` only (PB-03) |
 | GPU kernels (dequant, attention, RMSNorm/LayerNorm, RoPE, softmax, activation, KV ops) | Project CUDA kernels after vendor options are recorded as not applicable | Independent algorithm / project implementation | Capability-matrix rows per RT-OP-*; custom-kernel gate ARC-005/006 applies to any optimized replacement of a project kernel |
 | GGUF parsing / tokenizer / template | Independent implementation from public specification | Independent specification | llama.cpp/ggml are **candidate references only** (REF-002, REF-004…006); no code reuse without approved dependency record |
 | HTTP/SSE server, gRPC, SQLite, crypto | axum, tonic/prost, rusqlite, RustCrypto (Rust); gRPC/protobuf (C++) | Standards-based open source | Runtime Library Records required before bundling (OSS-004/005/006) |
@@ -187,13 +189,17 @@ Structured error envelope (all surfaces):
 
 **Error-code registry:** one machine-readable registry (`docs/errors.yaml`) is the single source of truth: stable code, severity, originating component, user explanation, remediation steps, KB identifier, and HTTP/protocol mapping. Registry entries are generated into the public docs site and into diagnostic bundles; codes are append-only forever (RT-BE-007, RT-ADMGT-004, RT-SRV-008, RT-COMP-004, RT-ADM-008).
 
+**Control-plane answer path (Round 3, PB-04):** `GET /healthz`, `GET /readyz`, and `GET /admin/v1/health` answer from memory-resident state only; they never make a synchronous call to the engine or NVML. When the supervisor's cached engine view is stale, the response carries the cached value plus an explicit staleness timestamp instead of blocking. A GPU stall surfaces as `degraded` and gates new model loads and admission only (§2.4) — health surfaces and the management API stay responsive within NFR-P-005.
+
+**Engine-startup error codes (Round 3, PB-05):** engine launch failures are classified distinctly — `OKK-ENG-BINARY-MISSING` (the engine image or a required DLL is absent/unloadable, raised by the control plane's pre-spawn probe without attempting the launch) vs `OKK-ENG-START-FAILED` (process spawned but failed initialization before handshake). Both are reported with remediation text through CLI/API even when no engine ever ran (RT-COMP-003/004).
+
 ### 5.2 Management HTTP API (loopback, separable binding — RT-ADMGT-005)
 
 Prefix `/admin/v1`. Resource model (stable for automation):
 
 ```text
 GET  /admin/v1/version | /health | /status
-GET  /admin/v1/gpu                       # UUID, memory, temp, power, process telemetry (NVML)
+GET  /admin/v1/gpu                       # UUID, memory, temp, power, process telemetry — relayed from engine Snapshot (PB-03), freshness-stamped
 GET/POST /admin/v1/models                # list / import(source-ref)
 GET  /admin/v1/models/{name}/status
 POST /admin/v1/models/{name}/load | unload
@@ -208,12 +214,14 @@ DELETE /admin/v1/staging/{id}            # audited maintenance (RT-MOD-009)
 
 Destructive or security-sensitive calls require an explicit `confirm` field (API), `--force` (CLI), or a modal confirmation (UI) (RT-ADMGT-003). All responses carry `X-Okaki-Correlation-Id`, the stable code (RT-ADMGT-004), and the certification watermark header `X-Okaki-Certification: certified | override | experimental` derived from the control plane's single compatibility decision (review PM-04).
 
+**Status surface (Round 3, PB-07):** `GET /admin/v1/status` additionally carries the worker view consumed by `okakictl status` and the console/CLI header: engine **PID** (or `none`), current **VRAM holder**, **last-crash code**, **quarantine state** with reason and restart count, and snapshot freshness (EE-02 rendering requirement, completed here; §11.3).
+
 ### 5.3 Control-plane ↔ engine gRPC (internal)
 
 Protobuf-defined streaming API (Appendix A). Services: `Lifecycle`, `Admission`, `Inference`, `Diagnostics`, `Health`.
 
 - **D5:** loopback TCP on an ephemeral port; authentication by per-run instance token (control plane generates → passes on engine stdin → presents in every RPC metadata header). A process without the token cannot drive the engine (SEC-001 intent for the internal surface). Named-pipe transport is a documented future hardening, not first release.
-- **Protocol handshake:** on connect, both sides exchange protocol `major.minor` plus capability bitmaps. Unknown major, missing required capability, or binary-version skew outside the compatibility policy → fail-closed with `OKK-CPV-0001` and a clear mixed-version message. The installer ships the matching trio atomically (one MSI).
+- **Protocol handshake:** on connect, both sides exchange protocol `major.minor` plus capability bitmaps. Unknown major, missing required capability, or binary-version skew outside the compatibility policy → fail-closed with `OKK-CPV-0001` and a clear mixed-version message. The installer ships the matching trio atomically (one MSI). The handshake is a **boundary invariant**: control plane and runtime are separate binaries built by different toolchains (developer installs, separately-built backend adapters in Phase 3 — §15), and it remains required regardless of any process-boundary discussion — it must never be traded away as "integration overhead" (Round 3, PB-09).
 - Inference streaming: client cancellation closes the gRPC stream → scheduler removes the request from queue/batch and resources are reclaimed within 2 s (RT-API-007, RT-SRV-009).
 
 ### 5.4 Model source references
@@ -324,6 +332,8 @@ Audit (SEC-008): append-only SQLite table `(seq, ts, actor, operation, target, r
 | Failure | Detection | Recovery | User-visible effect |
 |---|---|---|---|
 | Engine process crash | Supervisor heartbeat loss | Structured error to in-flight requests; supervisor restarts engine per policy (§10.2); no request marked successful | `OKK-ENG-CRASH` per-request error; health `degraded→healthy` on recovery (AC-013) |
+| Engine image/DLL missing or unloadable (dev install, broken update, pending reboot) | Control-plane pre-spawn probe (image present, loadable imports); immediate spawn failure | `OKK-ENG-BINARY-MISSING` raised by the control plane itself with remediation (reinstall/verify MSI, complete pending reboot) — **no process launch attempted**, and not counted in the restart budget (§10.2) | `/readyz` `not_ready`; CLI/API report with remediation while the control plane stays fully live (RT-COMP-003/004, PB-05) |
+| Boot race / pending-reboot window blocks engine launch | Supervisor boot deadline (§10.2) elapses without handshake | Report `OKK-BOOT-RACE` with boot-status detail; retry accounting deferred past the deadline, then normal policy (§10.2) | `/readyz` `not_ready` with reason; health/CLI still answer within NFR-P-005 (PB-04) |
 | CUDA unrecoverable error / GPU Xid-class event | Backend error translation + NVML event | Error classified: `soft` (recoverable by context re-creation) vs `hardware` (quarantine); hardware → engine enters `DEGRADED`, restarts throttled/quarantined, runbook shown (§10.2) | Distinct codes `OKK-BE-*` with route names; `/readyz` degraded |
 | CUDA OOM at load | Allocation failure in load path | Load aborted, plan rejected with limiting resource + remediation; no partial residency leaked | `OKK-MEM-OOM-LOAD`, plan advisory |
 | CUDA OOM during generation (long context growth) | Block allocator pre-check per step | Longest eligible victim request fails cleanly with stable error; others unaffected | `OKK-MEM-OOM-RUN`, correlation ID |
@@ -338,6 +348,7 @@ Audit (SEC-008): append-only SQLite table `(seq, ts, actor, operation, target, r
 ### 10.2 Supervisor restart policy
 
 - **Soft faults** (transient backend errors, watchdog): automatic restart with exponential backoff (1 s → 2 → 4 → … capped), restart budget `N` per 15-minute window (configurable, default 3).
+- **Boot-window exclusion:** engine start attempts inside the control-plane boot deadline (configurable, default 60 s from service start) — pending-reboot servicing, boot races with driver readiness — are classified `OKK-BOOT-RACE` and do **not** consume the restart budget; when the deadline expires, normal accounting resumes (Round 3, PB-04/PB-05). A machine rebooted for servicing must not self-quarantine before an operator can see why.
 - **Quarantine:** exhausting the budget, or any hardware-class error, places the engine in quarantine: no automatic restart; health `degraded`; management API offers `admin/v1/engine/reset` (audited, requires confirmation) after the documented remediation. This prevents restart storms that mask degrading hardware (review TF-03, EE-02).
 - **Idle-crash escalation:** `k` or more restarts while the engine is idle with no request activity escalate to quarantine even when errors classify `soft` — an engine that cannot sit idle is not healthy (review TF-03 comment on EE-02).
 - Restart never auto-resumes in-flight requests; every affected request receives its structured error and clients retry explicitly (RT-COMP-007, NFR-R-010).
@@ -347,11 +358,18 @@ Audit (SEC-008): append-only SQLite table `(seq, ts, actor, operation, target, r
 
 The 8-hour and 100-cycle requirements (NFR-R-*) are supported structurally by: paged KV blocks freed on slot close with an ownership audit; GGUF mmap handles closed on unload; cuBLASLt plans cached in a bounded map keyed per RT-BE-009 (evict + recreate on miss); worker restart path exercised in weekly soak CI. Leak regression uses repeated load/unload load-test fixtures with VRAM/RAM slope assertions (NFR-R-005, NFR-R-009, AC-014).
 
+### 10.4 Install, upgrade, and shutdown lifecycle
+
+- **Single startup lock:** `okakid` holds an installation-scoped named system mutex for the whole of its run; a second instance fails immediately with `OKK-SVC-0102` instead of creating a second supervisor (RT-SVC-001).
+- **Worker lease and orphan reaping:** the supervisor records a lease (engine PID + process start time) for every engine it spawns. At startup, after taking the lock, it enumerates same-version engine processes and terminates any not covered by a lease it owns — engines left behind by an unclean control-plane exit are reaped before they double-charge VRAM or skew worker metrics (RT-MEM-003, OBS-001, §2.2). Reaped processes go through the normal terminate path, never the crash classification.
+- **Shutdown order:** the STOP control code runs the gate in order `okaki-engine` → `okakid`: `okakid` accepts STOP and enters `STOP_PENDING`, signals graceful engine shutdown, waits for engine termination within the documented grace window (beyond it: force-kill, audited), and only then exits. The engine never initiates shutdown itself (roles per §2.1).
+- **Upgrade and uninstall:** the MSI stops the service — and therefore follows the shutdown order — before replacing the binary trio, so replacement never races a process holding model memory or files. Mixed-version windows are impossible by construction; the §5.3 handshake remains the guard for developer installs.
+
 ## 11. Observability Design
 
 ### 11.1 Metrics
 
-Prometheus text exposition at `GET /metrics` (loopback). Metric set covers OBS-001 completely: request counts/errors by code; TTFT and inter-token latency histograms (buckets aligned to certification percentiles); decode throughput; queue depth/wait histogram; active slots; batch size distribution; cancellation/timeout/overload counters; model state gauges labeled by `model_alias` **and** `model_revision` (OBS-002); VRAM/RAM gauges; NVML utilization/temperature/power; worker restart/quarantine counters. Default scrape interval adds ≤3% to median decode time by keeping hot-path counters as per-core atomics flushed asynchronously (NFR-P-006, verified by dedicated test).
+Prometheus text exposition at `GET /metrics` (loopback). Metric set covers OBS-001 completely: request counts/errors by code; TTFT and inter-token latency histograms (buckets aligned to certification percentiles); decode throughput; queue depth/wait histogram; active slots; batch size distribution; cancellation/timeout/overload counters; model state gauges labeled by `model_alias` **and** `model_revision` (OBS-002); VRAM/RAM gauges; GPU utilization/temperature/power (relayed from the engine's NVML source — the control plane never samples NVML itself, PB-03); worker restart/quarantine counters. GPU-derived gauges come from the supervisor's snapshot cache and keep serving freshness-stamped last-known-good values when the engine is stalled or dead. Default scrape interval adds ≤3% to median decode time by keeping hot-path counters as per-core atomics flushed asynchronously (NFR-P-006, verified by dedicated test).
 
 ### 11.2 Logs and event codes
 
@@ -366,7 +384,8 @@ Structured JSON logs: `ts` (ISO-8601 with offset, UTC canonical — OBS-006), `s
 - backend operation routes (from `diag-routes`), runtime profile, effective fallbacks;
 - configuration with allowlist-field redaction (SEC-005);
 - recent structured errors + engine event history (from control-plane cache, **works with a dead engine** — cached snapshots are marked with their freshness timestamp, review EE-01);
-- bounded metrics window; certification watermark (override / experimental / certified).
+- bounded metrics window; certification watermark (override / experimental / certified);
+- loaded-module inventory for both processes (image path, build-id / PDB GUID+age digest) and, when available, Windows Error Reporting bucket data (problem signature, faulting module), so support can pin the exact build and the faulting module of a crash without shipping symbols to the customer (Round 3, PB-08).
 
 Bundle building never calls inference paths and aborts to a minimal manifest + error list if any section exceeds its budget.
 
@@ -419,6 +438,7 @@ third_party/          # approved vendored sources with Runtime Library Records
 | Numerical | per-op tolerance tests vs. reference vectors (RT-OP-007 regression hook) |
 | Performance/endurance | self-hosted certified RTX 3090 Windows runner; 8-hour soak nightly; 100-cycle lifecycle (AC-015/AC-014) |
 | Security | config-negative bind tests, path/archive traversal corpus, secret-scan on bundle fixtures |
+| Support docs | CI link-completeness check: every emitted `OKK-*` code resolves to a `docs/errors.yaml` entry **and** a runbook section; runbook library under `docs/runbooks/` (quarantine, COMPAT_FAIL_CLOSED, thermal/reserve drift, binary-missing) seeded before feature freeze (Round 3, PB-10) |
 
 Certified-hardware CI is the evidence source for REL-* artifacts; results carry environment fingerprint (REL-001).
 
@@ -427,6 +447,9 @@ Certified-hardware CI is the evidence source for REL-* artifacts; results carry 
 - **Portable backend (P1):** the `BackendAdapter` boundary plus shipped-per-backend capability matrix files give the ONNX Runtime / Windows ML evaluation (RT-PORT-*) an adapter without touching Runtime Core semantics (RT-PORT-002/004). Feature disclosure before execution is the same registry that powers grammar/tool-call feature checks (RT-PORT-005).
 - **Multi-GPU (P1/P2):** device UUID is present on plans, contexts, metrics labels, and NVML sources from day one; no cross-device collective exists; inventory/discovery extension can be added without public-semantics changes (RT-MGPU-002/003, AC-017-style interface test).
 - **Worker fan-out (Phase 3):** supervisor already models N workers; scheduling assignment of instances to devices is a control-plane policy change only.
+
+- **Operations documentation (planned):** the error-code registry (§5.1) and the runbook library (`docs/runbooks/`, one entry per user-visible failure class) are first-release deliverables with CI-enforced coverage (§14.2), not ad-hoc prose (Round 3, PB-10).
+- **Process boundary (settled):** the two-binary split of §2.1 is the adjudicated baseline — full merge rejected with recorded rationale and single-binary role re-exec deferred behind gates G1…G6 (`docs/design-review.md` PB-01, §16 OD-6); re-proposing a merged core requires a requirements change first (requirements §3.1 "Worker Processes", RT-COMP-006/007).
 
 ## 16. Open Design Decisions
 
@@ -437,6 +460,7 @@ Certified-hardware CI is the evidence source for REL-* artifacts; results carry 
 | OD-3 | cuDNN attention as a second GEMM-class provider | Out of certified baseline (requirements §2.2 names CUDA+cuBLASLt) | P1 evaluation; vendor-first per ARC-002 |
 | OD-4 | DPAPI token storage | Deferred; env/interactive only | Security review; SEC-005 compatible |
 | OD-5 | Named-pipe internal transport | Deferred (gRPC over loopback TCP + token) | Threat review before first release sign-off |
+| OD-6 | Single-binary role re-exec (`okaki.exe --role=control\|engine`, processes remain two) | **Deferred (D-3):** not adopted for first release; not recommended for Phase 2 absent an operational benefit beyond the two refuted user claims (PB-01, EE position) | Re-evaluate only after a time-boxed, evidence-backed spike passes **all** gates G1…G6 recorded in `docs/design-review.md` PB-01; failure of G3 bars full merge permanently |
 
 ## 17. Requirements Traceability (summary)
 
@@ -460,6 +484,7 @@ Certified-hardware CI is the evidence source for REL-* artifacts; results carry 
 | RT-PORT-* / RT-MGPU-* | §3.3, §15 |
 | REF-*/OSS-* | §4.1, §4.2, §14.1 |
 | REL-* | §14.2 evidence, §11.3 bundles, §5.1 registry versioning |
+| PB-* (unified-view adjudication, `docs/design-review.md` Round 3) | §2.1–§2.4, §3.1, §3.2, §4.1, §5.1–§5.3, §10.1, §10.2, §10.4, §11.1, §11.3, §14.2, §15, §16 (OD-6), App. A |
 
 ## Appendix A. Engine gRPC service sketches (normative shape)
 
@@ -484,7 +509,7 @@ service Inference {
 
 service Diagnostics {
   rpc Health(HealthRequest) returns (EngineHealth);                 // state, compat decision, routes, NVML snapshot, watermark
-  rpc Snapshot(SnapshotRequest) returns (EngineSnapshot);           // cached by supervisor for offline bundles (OBS-005)
+  rpc Snapshot(SnapshotRequest) returns (EngineSnapshot);           // sole GPU/NVML state path to the control plane (PB-03); cached by supervisor for offline bundles (OBS-005)
 }
 ```
 
@@ -520,3 +545,19 @@ Applied from `docs/design-review.md` (v0.0.1 → v0.0.2):
 | PM-03 | §6.1 structured advisories, §D3 admission view |
 | PM-04 | §5.1 `X-Okaki-Certification` header, §D3 banner, §9/§11.3 watermarks |
 | PM-05 | Rejected — see `design-review.md`; conformance vector suite (§14.2) and attention/paged-KV prototype milestone recorded as alternatives |
+
+Applied from `docs/design-review.md` Round 3 — unified-view process-boundary adjudication (v0.0.2 → v0.0.3):
+
+| Record | Design location(s) |
+|---|---|
+| PB-01 | Split retained (no text change required beyond pointers); D-3 deferred → §15, §16 OD-6 (gates G1…G6 live in the review record) |
+| PB-02 | §2.3 steps 5–6, §10.1 boot-race row, §10.2 boot-window exclusion (real gap found by the debate) |
+| PB-03 | §2.2 NVML bullet, §3.1 (`diag`), §3.2 (`gpu/init`, `backend`), §4.1, §5.2 `/admin/v1/gpu`, §11.1, App. A `Snapshot` |
+| PB-04 | §2.3 step 5, §2.4 stall scope, §5.1 answer path, §10.1 boot-race row, §10.2 boot-window exclusion |
+| PB-05 | §5.1 engine-startup error codes, §10.1 binary-missing row, §10.2 boot-window exclusion |
+| PB-06 | §2.2 startup lock / worker lease bullets, §3.1 `supervisor`, new §10.4 |
+| PB-07 | §5.2 status surface |
+| PB-08 | §11.3 loaded-module inventory + WER bucket data |
+| PB-09 | §5.3 handshake boundary invariant |
+| PB-10 | §14.2 support-docs row, §15 operations-documentation bullet |
+| PB-11 | §2.1 `okakictl` attribution (ADD-2 invariant vs. RT-ADMGT-004 wording) |
