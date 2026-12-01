@@ -6,9 +6,9 @@ use axum::{
     routing::{get, Router},
     Json,
 };
+use errors::{codes, ErrorCode, OkakiError};
 use fs2::FileExt;
 use okaki_config::{load_default, validate_bind, RootConfig};
-use errors::{codes, ErrorCode, OkakiError};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -50,8 +50,9 @@ impl AuditStore {
             )
         })?;
 
-        connection.execute_batch(
-            r#"
+        connection
+            .execute_batch(
+                r#"
             CREATE TABLE IF NOT EXISTS audit (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL,
@@ -65,12 +66,13 @@ impl AuditStore {
                 entry_hash TEXT NOT NULL
             );
             "#,
-        ).map_err(|e| {
-            OkakiError::new(
-                ErrorCode(codes::OKK_CPV_0001),
-                format!("failed to create audit schema: {e}"),
             )
-        })?;
+            .map_err(|e| {
+                OkakiError::new(
+                    ErrorCode(codes::OKK_CPV_0001),
+                    format!("failed to create audit schema: {e}"),
+                )
+            })?;
 
         Ok(Self { connection })
     }
@@ -96,8 +98,15 @@ impl AuditStore {
 
         let seq = self
             .connection
-            .query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM audit", [], |row| row.get::<_, i64>(0))
-            .map_err(|e| OkakiError::new(ErrorCode(codes::OKK_CPV_0001), format!("failed to read audit sequence: {e}")))?;
+            .query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM audit", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|e| {
+                OkakiError::new(
+                    ErrorCode(codes::OKK_CPV_0001),
+                    format!("failed to read audit sequence: {e}"),
+                )
+            })?;
 
         let payload = serde_json::json!({
             "seq": seq,
@@ -178,6 +187,7 @@ impl StartupLock {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(true)
             .open(&lock_path)
             .map_err(|e| {
                 OkakiError::new(
@@ -190,19 +200,19 @@ impl StartupLock {
             Ok(()) => Ok(Self { _file: file }),
             Err(_) => Err(OkakiError::new(
                 ErrorCode(codes::OKK_SVC_0102),
-                format!("another okakid instance is already running ({})", lock_path.display()),
+                format!(
+                    "another okakid instance is already running ({})",
+                    lock_path.display()
+                ),
             )),
         }
     }
 }
 
-impl Drop for StartupLock {
-    fn drop(&mut self) {
-        let _ = self._file.unlock();
-    }
-}
-
-async fn correlation_id_middleware(mut request: Request, next: Next) -> Result<Response, StatusCode> {
+async fn correlation_id_middleware(
+    mut request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
     let maybe_id = request
         .headers()
         .get("X-Okaki-Correlation-Id")
@@ -215,7 +225,8 @@ async fn correlation_id_middleware(mut request: Request, next: Next) -> Result<R
     let mut response = next.run(request).await;
     response.headers_mut().insert(
         "X-Okaki-Correlation-Id",
-        HeaderValue::from_str(&correlation_id).unwrap_or_else(|_| HeaderValue::from_static("unknown")),
+        HeaderValue::from_str(&correlation_id)
+            .unwrap_or_else(|_| HeaderValue::from_static("unknown")),
     );
     response.headers_mut().insert(
         "X-Okaki-Certification",
@@ -274,9 +285,15 @@ fn default_state_dir() -> PathBuf {
         .unwrap_or_else(|_| ".".to_string());
 
     if cfg!(windows) {
-        PathBuf::from(home).join("AppData").join("Local").join("Okaki")
+        PathBuf::from(home)
+            .join("AppData")
+            .join("Local")
+            .join("Okaki")
     } else {
-        PathBuf::from(home).join(".local").join("state").join("okaki")
+        PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("okaki")
     }
 }
 
@@ -336,11 +353,12 @@ async fn run() -> Result<(), OkakiError> {
             )
         })?;
 
-    let addr: SocketAddr = config
-        .service
-        .bind
-        .parse()
-        .map_err(|e| OkakiError::new(ErrorCode(codes::OKK_SEC_0101), format!("invalid bind address '{}': {e}", config.service.bind)))?;
+    let addr: SocketAddr = config.service.bind.parse().map_err(|e| {
+        OkakiError::new(
+            ErrorCode(codes::OKK_SEC_0101),
+            format!("invalid bind address '{}': {e}", config.service.bind),
+        )
+    })?;
 
     let status = Arc::new(Mutex::new(ServiceStatus {
         ready: false,
@@ -355,15 +373,27 @@ async fn run() -> Result<(), OkakiError> {
         _audit: audit_store,
     };
 
-    let listener = TcpListener::bind(addr)
-        .await
-        .map_err(|e| OkakiError::new(ErrorCode(codes::OKK_SEC_0101), format!("failed to bind '{}': {e}", config.service.bind)))?;
+    let listener = TcpListener::bind(addr).await.map_err(|e| {
+        OkakiError::new(
+            ErrorCode(codes::OKK_SEC_0101),
+            format!("failed to bind '{}': {e}", config.service.bind),
+        )
+    })?;
 
-    println!("okakid {} listening on {}", env!("CARGO_PKG_VERSION"), config.service.bind);
+    println!(
+        "okakid {} listening on {}",
+        env!("CARGO_PKG_VERSION"),
+        config.service.bind
+    );
 
     axum::serve(listener, app_router(state).into_make_service())
         .await
-        .map_err(|e| OkakiError::new(ErrorCode(codes::OKK_SRV_OVERLOADED), format!("http shell failed: {e}")))?;
+        .map_err(|e| {
+            OkakiError::new(
+                ErrorCode(codes::OKK_SRV_OVERLOADED),
+                format!("http shell failed: {e}"),
+            )
+        })?;
 
     Ok(())
 }

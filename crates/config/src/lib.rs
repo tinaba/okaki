@@ -28,8 +28,10 @@ impl RootConfig {
     pub fn default_bind() -> &'static str {
         "127.0.0.1:8443"
     }
+}
 
-    pub fn default() -> Self {
+impl Default for RootConfig {
+    fn default() -> Self {
         Self {
             service: ServiceConfig {
                 bind: Self::default_bind().to_owned(),
@@ -49,7 +51,9 @@ pub fn default_config_path() -> PathBuf {
         let program_data = std::env::var("ProgramData")
             .or_else(|_| std::env::var("PROGRAMDATA"))
             .unwrap_or_else(|_| "C:/ProgramData".to_string());
-        PathBuf::from(program_data).join("Okaki").join("config.toml")
+        PathBuf::from(program_data)
+            .join("Okaki")
+            .join("config.toml")
     } else {
         std::env::var("HOME")
             .map(PathBuf::from)
@@ -79,13 +83,15 @@ pub fn ensure_default_config() -> Result<PathBuf, String> {
 /// Load the default service config, creating a safe default if it is absent.
 pub fn load_default() -> Result<RootConfig, String> {
     let path = ensure_default_config()?;
-    let text = fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     parse(&text)
 }
 
 /// Validate a bind literal and enforce loopback-only startup.
 pub fn validate_bind(bind: &str) -> Result<(), String> {
-    let addr = SocketAddr::from_str(bind).map_err(|e| format!("invalid bind address '{bind}': {e}"))?;
+    let addr =
+        SocketAddr::from_str(bind).map_err(|e| format!("invalid bind address '{bind}': {e}"))?;
     let ip = addr.ip();
     if !ip.is_loopback() {
         return Err(format!(
