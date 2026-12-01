@@ -426,3 +426,14 @@ digests everything (REL-006), and no P0 placeholder, waiver, or developer overri
 - 0.0.1 — Initial plan by PjM: v0.1.0 = first certified release (A-1); 15 milestones
   (M0…M14), 91 planned PRs; review workflow assigned (TF: progress validity; PSE: technical
   validity; EE: reviewer support); risk register seeded.
+- 0.0.2 — M0 exit (PjM record): PR-001…PR-008 landed on `tinaba-milestone-m0` — Cargo
+  workspace; CMake+vcpkg engine scaffold; proto schema with dual-toolchain codegen +
+  inventory drift gate; error registry + codegen + drift gate; runbooks + link gate;
+  Appendix B reference records (docs/references/, A.1×9 + A.2×7); CI gates (rust/deny/
+  engine-win/clang-tidy/codegen-drift/certified-runner skeleton); compatibility +
+  capability matrix schemas with validator. Exit criteria met: Rust and C++ toolchains
+  build/lint green; fake `OKK-*` code without runbook fails CI (verified); Reference
+  Records complete for all Appendix B candidates. Open items (escalated at exit): A-3
+  certified-3090 runner provisioning start decision; REF-005 unverified-license items
+  (Anthropic docs page, RustCrypto per-crate, protobuf NOASSERTION); all matrix version
+  fields pending-certified-testing until A-3 evidence lands.
