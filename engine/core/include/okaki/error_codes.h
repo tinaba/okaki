@@ -28,6 +28,8 @@ inline constexpr ErrorSpec kErrorRegistry[] = {
     {"OKK-ENG-CRASH", Severity::Error, "ENG", "The engine process exited unexpectedly; the supervisor restart policy was applied.", "Wait for the supervisor restart; if crashes repeat, export a diagnostic bundle including the CrashReport evidence.", "OKK-KB-0007", 503, "docs/runbooks/engine-crash-hang.md"},
     {"OKK-ENG-HANG", Severity::Error, "ENG", "The engine missed its heartbeat deadline; it is being treated as unresponsive.", "Check GPU state and queue pressure; if the hang repeats, export a diagnostic bundle including the thermal snapshot.", "OKK-KB-0008", 503, "docs/runbooks/engine-crash-hang.md"},
     {"OKK-SRV-OVERLOADED", Severity::Warn, "SRV", "The bounded request queue is full.", "Retry after the reported Retry-After interval; reduce concurrency or raise the documented queue bound.", "OKK-KB-0009", 429, "docs/runbooks/queue-overload.md"},
+    {"OKK-ADM-0001", Severity::Warn, "ADM", "The engine reset request was rejected because it did not carry an explicit confirmation.", "Re-send POST /admin/v1/engine/reset with confirm=true in the JSON body after reviewing the quarantine reason in /admin/v1/status.", "OKK-KB-0011", 400, "docs/runbooks/admin-reset-confirm.md"},
+    {"OKK-SEC-0102", Severity::Error, "SEC", "A request to the engine gRPC surface failed the per-instance token check (missing or mismatched x-okaki-instance-token).", "Do not talk to the engine directly; restart the service so the control plane re-handshakes with a fresh instance token.", "OKK-KB-0010", 401, "docs/runbooks/engine-instance-token.md"},
 };
 
 }  // namespace okaki::errors

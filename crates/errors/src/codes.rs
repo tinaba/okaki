@@ -14,6 +14,8 @@ pub const OKK_BOOT_RACE: &str = "OKK-BOOT-RACE";
 pub const OKK_ENG_CRASH: &str = "OKK-ENG-CRASH";
 pub const OKK_ENG_HANG: &str = "OKK-ENG-HANG";
 pub const OKK_SRV_OVERLOADED: &str = "OKK-SRV-OVERLOADED";
+pub const OKK_ADM_0001: &str = "OKK-ADM-0001";
+pub const OKK_SEC_0102: &str = "OKK-SEC-0102";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -26,6 +28,8 @@ pub const ALL_CODES: &[&str] = &[
     OKK_ENG_CRASH,
     OKK_ENG_HANG,
     OKK_SRV_OVERLOADED,
+    OKK_ADM_0001,
+    OKK_SEC_0102,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -119,5 +123,25 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0009",
         http: 429,
         runbook: "docs/runbooks/queue-overload.md",
+    },
+    ErrorSpec {
+        code: "OKK-ADM-0001",
+        severity: "warn",
+        component: "ADM",
+        explanation: "The engine reset request was rejected because it did not carry an explicit confirmation.",
+        remediation: "Re-send POST /admin/v1/engine/reset with confirm=true in the JSON body after reviewing the quarantine reason in /admin/v1/status.",
+        kb: "OKK-KB-0011",
+        http: 400,
+        runbook: "docs/runbooks/admin-reset-confirm.md",
+    },
+    ErrorSpec {
+        code: "OKK-SEC-0102",
+        severity: "error",
+        component: "SEC",
+        explanation: "A request to the engine gRPC surface failed the per-instance token check (missing or mismatched x-okaki-instance-token).",
+        remediation: "Do not talk to the engine directly; restart the service so the control plane re-handshakes with a fresh instance token.",
+        kb: "OKK-KB-0010",
+        http: 401,
+        runbook: "docs/runbooks/engine-instance-token.md",
     },
 ];

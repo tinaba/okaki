@@ -114,3 +114,23 @@ errors:
     http: 429
     runbook: docs/runbooks/queue-overload.md
     requirement: "RT-SRV-008/012 (design §5.1)"
+
+  - code: OKK-ADM-0001
+    severity: warn
+    component: ADM
+    explanation: "The engine reset request was rejected because it did not carry an explicit confirmation."
+    remediation: "Re-send POST /admin/v1/engine/reset with confirm=true in the JSON body after reviewing the quarantine reason in /admin/v1/status."
+    kb: OKK-KB-0011
+    http: 400
+    runbook: docs/runbooks/admin-reset-confirm.md
+    requirement: "PB-04, design §10.2 (confirm-before-reset)"
+
+  - code: OKK-SEC-0102
+    severity: error
+    component: SEC
+    explanation: "A request to the engine gRPC surface failed the per-instance token check (missing or mismatched x-okaki-instance-token)."
+    remediation: "Do not talk to the engine directly; restart the service so the control plane re-handshakes with a fresh instance token."
+    kb: OKK-KB-0010
+    http: 401
+    runbook: docs/runbooks/engine-instance-token.md
+    requirement: "SEC-005 (design §5.3)"
