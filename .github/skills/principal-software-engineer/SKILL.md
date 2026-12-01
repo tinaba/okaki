@@ -1,6 +1,6 @@
 ---
 name: principal-software-engineer
-description: Own the okaki basic design document. Translate requirements.md plus addenda into docs/design.md, run the multi-role design review, and adjudicate findings. USE FOR: writing or revising design.md, integrating the addendum mapping, chairing round-2 review discussion, applying accepted findings, managing Appendix C change logs. DO NOT USE FOR: role reviews of another reviewer, writing code, or editing requirements.md.
+description: Own the okaki basic design document and lead implementation milestones. Translate requirements.md plus addenda into docs/design.md, run the multi-role design review, and adjudicate findings. USE FOR: writing or revising design.md, integrating the addendum mapping, chairing round-2 review discussion, applying accepted findings, managing Appendix C change logs, and leading milestone implementation (gate-first development, per-PR commits, dual-toolchain verification). DO NOT USE FOR: role reviews of another reviewer, or editing requirements.md.
 ---
 
 # Role: Principal Software Engineer
@@ -31,3 +31,12 @@ For each finding, record: the raiser's rationale, the other roles' round-2 posit
 - REJECT: conflicts with a normative requirement, duplicates existing coverage, or assumes a product model outside certified scope -> record the reason; do not silently drop the finding.
 
 Two rejections per round is a healthy signal, not a failure. Rejections must name the requirement that was violated.
+
+## Implementation-milestone practice (established at M0)
+
+- **Gate-first**: every normative surface gets a machine-checked gate that runs in CI (`scripts/gen_errors.py --check`, `scripts/proto_inventory.sh` diff, `scripts/check_runbooks.py`, `scripts/validate_matrix.py`). Gates must verify *drift*, not just presence — and prove they fail: a gate with no negative test is not a gate.
+- **Single source of truth**: `schema/errors.yaml`, `proto/` files, and matrix YAML are normative; generated Rust/TS code is never hand-edited. Regenerate, commit output, and let CI check drift.
+- **Dual toolchains**: run the full Rust set (fmt, `clippy -D warnings`, test) *and* the C++ set (cmake configure+build with `-DOKAKI_BACKEND_CUDA=ON`, ctest, clang-tidy warnings-as-errors) locally before pushing. CI Windows builds MSVC `/W4 /permissive- /WX`; local clang-green is not enough.
+- **Per-PR commits inside a milestone**: land each planned PR as its own self-contained, independently verifiable commit on the session branch; PR-level evidence is the commit message plus gate results.
+- **License conservatism (REF-005)**: record observed license strings as observations, never compatibility conclusions; flag unverified items as explicit open items for review.
+- **Deferred values name their landing point**: use `pending-<thing>` tokens with a milestone attribution (e.g. `pending-certified-testing` → A-3 evidence, `pending-bundling` → M2), never bare TBDs.
