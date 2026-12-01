@@ -40,11 +40,23 @@ jobs:
     name: Engine build + tests (CUDA seam ON)
     runs-on: windows-latest
     env:
-      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-files;default"
+      VCPKG_BINARY_SOURCES: "clear;default"
       VCPKG_TARGET_TRIPLET: x64-windows-ci
       VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/vcpkg-triplets
     steps:
       - uses: actions/checkout@v4
+      - name: "Install vcpkg on D drive"
+        shell: pwsh
+        run: |
+          # The image's vcpkg lives on C:\vcpkg; its buildtrees/downloads/pkgs
+          # eventually exhaust C: mid gRPC build even after cleanup. Relocate
+          # vcpkg to D: (same drive as the workspace, large data partition).
+          if (-not (Test-Path D:\vcpkg\bootstrap-vcpkg.bat)) {
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git D:\vcpkg
+            & D:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          }
+          "VCPKG_ROOT=D:\vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_TOOLCHAIN_FILE=D:\vcpkg\scripts\buildsystems\vcpkg.cmake" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Reclaim runner disk
         shell: pwsh
         run: |
@@ -56,20 +68,24 @@ jobs:
           )
           foreach ($t in $targets) { Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue }
           "C: free after: $([math]::Round((Get-PSDrive C).Free / 1GB, 1)) GB"
+      - name: Resolve vcpkg archives dir
+        id: paths
+        shell: pwsh
+        run: |
+          $archives = Join-Path $env:LOCALAPPDATA 'vcpkg\archives'
+          New-Item -ItemType Directory -Force -Path $archives | Out-Null
+          "archives=$archives" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Restore vcpkg binary cache
         uses: actions/cache@v4
         with:
-          path: ${{ github.workspace }}/.vcpkg-files
-          key: vcpkg-files-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
-      - name: Prepare vcpkg file store
-        shell: pwsh
-        run: mkdir -Force "${{ github.workspace }}/.vcpkg-files"
+          path: ${{ steps.paths.outputs.archives }}
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
       - name: Configure
         # vcpkg manifest mode (engine/vcpkg.json) supplies grpc, protobuf and
         # yaml-cpp so the okaki-engine binary is genuinely built here. The
         # Release-only overlay triplet keeps the gRPC build inside the
         # runner's disk/time budget; test asserts stay live via #undef NDEBUG.
-        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_TOOLCHAIN_FILE"
       - name: Build
         run: cmake --build build --config Release
       - name: Test
@@ -79,16 +95,17 @@ jobs:
     name: Engine build + tests (Linux)
     runs-on: ubuntu-latest
     env:
-      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-files;default"
+      VCPKG_BINARY_SOURCES: "clear;default"
     steps:
       - uses: actions/checkout@v4
       - name: Restore vcpkg binary cache
         uses: actions/cache@v4
         with:
-          path: ${{ github.workspace }}/.vcpkg-files
-          key: vcpkg-files-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
-      - name: Prepare vcpkg file store
-        run: mkdir -p "${{ github.workspace }}/.vcpkg-files"
+          # vcpkg's own local binary cache (the "default" provider): vcpkg
+          # writes built archives here, unlike a custom files store that
+          # silently saved nothing in earlier runs.
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
       - name: Build and test
         # Same vcpkg manifest toolchain as the certified Windows engine build
         # (design §14.1); apt protobuf ships no CMake package config.
@@ -103,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: engine-linux
     env:
-      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-files;default"
+      VCPKG_BINARY_SOURCES: "clear;default"
     steps:
       - uses: actions/checkout@v4
       - name: Install clang-tidy
@@ -113,14 +130,16 @@ jobs:
       - name: Restore vcpkg binary cache
         uses: actions/cache@v4
         with:
-          path: ${{ github.workspace }}/.vcpkg-files
-          key: vcpkg-files-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
-      - name: Prepare vcpkg file store
-        run: mkdir -p "${{ github.workspace }}/.vcpkg-files"
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('engine/vcpkg.json') }}
       - name: Generate compile_commands.json
         # clang-tidy needs compile_commands.json only, not a compiled build.
-        run: cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
-          -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+        # Literal block scalar: a plain scalar with backslash continuations
+        # folds the line into an escaped-space argument and CMake silently
+        # drops the toolchain file (observed in run 46623258576).
+        run: |
+          cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
       - name: Run clang-tidy over engine sources
         run: |
           mapfile -t SRC < <(find engine -name '*.cpp' -not -path '*/build/*')
