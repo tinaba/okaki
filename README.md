@@ -5,10 +5,13 @@ planning, and audited runtime model.
 
 ## Current status
 
-The repository has completed the M0 foundation-and-governance work and now includes the
-M1 control-plane shell baseline. The daemon can load a strict loopback-only config, hold a
-single-instance startup lock, write a hash-chained audit trail, and answer the health/ready
-endpoints from memory-resident status while remaining fail-closed for non-loopback binds.
+The repository has completed the M0 foundation-and-governance work, the M1 control-plane
+shell, and the M2 engine bootstrap and compatibility gate. The two-process topology is now
+real: `okakid` spawns and supervises exactly one `okaki-engine` instance over a
+token-authenticated loopback gRPC connection, validates the environment against a
+machine-readable compatibility matrix (fail-closed into `COMPAT_FAIL_CLOSED`), reflects
+engine health in `/readyz` from a cached snapshot only, and applies a restart policy with
+exponential backoff, a 15-minute budget, and audited, confirm-gated quarantine reset.
 
 Completed M0 + M1 scope includes:
 
@@ -24,7 +27,22 @@ Completed M0 + M1 scope includes:
 - audit log storage with append/chained integrity metadata
 - health, ready, and version endpoints with correlation and certification headers
 
-The project is now positioned to advance to the M2 engine bootstrap and compatibility gate.
+Completed M2 scope includes:
+
+- `okaki-engine` bootstrap: gRPC on an ephemeral loopback port with per-instance token auth
+  and a fail-closed startup handshake
+- compatibility evaluation against the machine-readable matrix with `COMPAT_FAIL_CLOSED`
+  state (health stays observable while model load is disabled)
+- dynamic NVML probe as the sole GPU coupling, with `Health`/`Snapshot` telemetry
+- `okaki-supervisor` Rust crate: spawn with instance token, heartbeat hang detection,
+  lifecycle states, last-known-good snapshot cache, worker lease and orphan reaping
+- `/readyz` and `GET /admin/v1/status` mapped from the cached engine snapshot only
+- restart policy with exponential backoff, 15-minute budget, quarantine, boot-window
+  exclusion, and audited confirm-gated `POST /admin/v1/engine/reset`
+- graceful shutdown order engine → control plane, with pre-spawn binary probe
+
+The project is now positioned to advance to the M3 model ingest milestone (GGUF loader,
+tokenizer, and chat-template subset).
 
 ## Project intent
 
@@ -37,7 +55,7 @@ CUDA/cuBLASLt/NVML, using GGUF models and loopback-only exposure.
 
 - `apps/okakid/` — control-plane process scaffold
 - `apps/okakictl/` — administration CLI scaffold
-- `crates/` — shared Rust crates (`errors`, `api-types`, `config`, `proto`)
+- `crates/` — shared Rust crates (`errors`, `api-types`, `config`, `proto`, `supervisor`)
 - `engine/` — C++ runtime and backend code under its own CMake toolchain
 - `proto/` — protocol definitions and generated artifacts
 - `schema/` — compatibility, capability, and registry schemas
@@ -61,11 +79,15 @@ The main governance checks are:
 ## Milestone roadmap
 
 The project plan is documented in [`docs/development-plan.md`](docs/development-plan.md).
-The current milestone is M0, followed by M1 (control-plane shell), M2 (engine bootstrap and
-compatibility gate), M3 (model ingest), and later execution and serving milestones.
+Milestones M0–M2 are complete (foundation, control-plane shell, engine bootstrap and
+compatibility gate). The next milestone is M3 (model ingest), followed by the admission
+planner, execution core, and serving engine milestones.
 
 ## Development
 
 This repository is a workspace that intentionally separates the Rust control-plane side from
-its C++ engine/toolchain. The current implementation is a realistic M0 scaffold rather than a
-production-ready runtime.
+its C++ engine/toolchain. The current implementation is a supervised two-process control
+plane with a real engine bootstrap and compatibility gate, but it is not yet a
+production-ready inference runtime: model loading and token generation arrive with later
+milestones (M3+). See [`engine/README.md`](engine/README.md) for the engine/supervisor
+contract and build instructions.
