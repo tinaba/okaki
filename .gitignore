@@ -10,3 +10,4 @@
 # vcpkg downloaded binaries
 .vcpkg_installed/
 /.vcpkg-files/
+.DS_Store
