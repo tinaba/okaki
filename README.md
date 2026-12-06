@@ -44,6 +44,9 @@ Completed M2 scope includes:
 The project is now positioned to advance to the M3 model ingest milestone (GGUF loader,
 tokenizer, and chat-template subset).
 
+Live task and progress state is tracked in [GitHub Issues and Milestones](https://github.com/tinaba/okaki/issues?q=is%3Aopen),
+not in this file. See [Milestone roadmap](#milestone-roadmap) below.
+
 ## Project intent
 
 Okaki is designed to run local LLM inference on a certified NVIDIA GPU while keeping the
@@ -82,6 +85,24 @@ The project plan is documented in [`docs/development-plan.md`](docs/development-
 Milestones M0–M2 are complete (foundation, control-plane shell, engine bootstrap and
 compatibility gate). The next milestone is M3 (model ingest), followed by the admission
 planner, execution core, and serving engine milestones.
+
+Progress is managed in GitHub, per [`docs/development-plan.md` §11](docs/development-plan.md#11-issue-tracking):
+
+- **Milestones** [`M3` … `M14`](https://github.com/tinaba/okaki/milestones) carry each
+  milestone's goal, exit criteria, acceptance scenarios, and dependencies, plus live open/closed
+  counts.
+- **Epic issues** `[M3]`…`[M14]` are the parents of that milestone's work.
+- **Task issues** `PR-0NN: …` are one per remaining planned pull request, and carry the
+  requirement and design references for that plan row.
+- **Cross-cutting issues** cover work the plan does not decompose into a single pull request
+  (certified runner, conformance-vector corpus, Windows CUDA build verification, certified
+  matrix versions, pre-release security review).
+- **Dependencies** use GitHub's native *blocked by* / *blocks*, so the critical path is readable
+  from the issue graph.
+
+Start from the [open issues](https://github.com/tinaba/okaki/issues?q=is%3Aopen) or the
+[M3 epic](https://github.com/tinaba/okaki/issues/23) for the next unit of work. The planning
+documents describe *what* is built and *why*; they do not restate the task list.
 
 ## Development
 

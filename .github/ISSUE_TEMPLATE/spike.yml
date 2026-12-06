@@ -1,0 +1,67 @@
+name: Spike
+description: Time-boxed investigation whose result is a recorded finding.
+title: "[Spike] "
+labels:
+  - "type:spike"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use **this** form for a time-boxed investigation. An open question that blocks normative
+        work belongs in the **Design decision** form instead.
+
+        A spike does not change `docs/requirements.md`. Its outcome lands in `docs/` (design,
+        design-review, or a runbook) and is linked from this issue.
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Question to answer
+      description: The specific uncertainty, stated so that a yes/no or a single choice is the answer.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Why it matters now
+      description: Which requirement, milestone, or risk this unblocks.
+      placeholder: "Blocks PR-043 (R-1); M4 admission planner depends on the answer."
+    validations:
+      required: true
+
+  - type: input
+    id: timebox
+    attributes:
+      label: Time-box
+      description: Effort ceiling before the spike must report what it found.
+      placeholder: "2 days"
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected outcome
+      description: Where the result is recorded.
+      placeholder: "`docs/design.md` §16 disposition + a change-history row."
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: >-
+        Pick exactly one subsystem area. Issue forms cannot apply a label from a dropdown answer, so
+        this is a request: a maintainer applies the matching `area:*` label at triage.
+      options:
+        - "area:control-plane"
+        - "area:engine"
+        - "area:api"
+        - "area:model"
+        - "area:admin"
+        - "area:console"
+        - "area:observability"
+        - "area:performance"
+        - "area:release"
+        - "area:governance"
+        - "area:security"
+    validations:
+      required: true

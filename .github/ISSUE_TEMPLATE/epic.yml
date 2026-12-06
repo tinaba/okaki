@@ -1,0 +1,83 @@
+name: Epic
+description: Milestone-level tracking issue; parent of that milestone's task issues.
+title: "[M<n>] "
+labels:
+  - "type:epic"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One epic per planned milestone. The description should match the milestone description and
+        carry the plan's goal and exit criteria; the task issues are its sub-issues.
+
+        Follow the review workflow of `docs/development-plan.md` §6 for the milestone sign-off,
+        and record the exit in the change history of §12.
+
+  - type: input
+    id: milestone
+    attributes:
+      label: Milestone
+      description: >-
+        The milestone key this epic tracks (`M3` … `M14`). Also set the milestone in the issue
+        sidebar; the form cannot set it.
+      placeholder: "M3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Primary area
+      description: >-
+        The subsystem the milestone is mostly about. Issue forms cannot apply a label from a
+        dropdown answer, so this is a request: a maintainer applies the matching `area:*` label at
+        triage.
+      options:
+        - "area:model"
+        - "area:engine"
+        - "area:control-plane"
+        - "area:api"
+        - "area:admin"
+        - "area:console"
+        - "area:observability"
+        - "area:performance"
+        - "area:release"
+        - "area:governance"
+        - "area:security"
+    validations:
+      required: true
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What the milestone delivers, in the plan's own terms.
+    validations:
+      required: true
+
+  - type: textarea
+    id: exit
+    attributes:
+      label: Exit criteria
+      description: The conditions that make the milestone done (`docs/development-plan.md` §10 applies on top).
+      placeholder: |
+        - [ ] Criterion 1
+        - [ ] Criterion 2
+    validations:
+      required: true
+
+  - type: textarea
+    id: depends
+    attributes:
+      label: Depends on
+      description: >-
+        Milestones or epics that must be done first. Record each as a native *blocked by* link,
+        not only in prose.
+      placeholder: "M2, M3"
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance scenarios
+      description: Requirement acceptance scenarios the milestone must satisfy.
+      placeholder: "AC-004, AC-011"

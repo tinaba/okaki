@@ -1,0 +1,89 @@
+name: Bug
+description: Incorrect behavior in code that is already on `main`.
+title: "[Bug] "
+labels:
+  - "type:task"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report behavior that contradicts `docs/requirements.md` or `docs/design.md`.
+
+        If the behavior is *unspecified* rather than wrong, file a **Decision / open question**
+        instead — do not encode a guess in code.
+
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior
+      description: What actually happens, including the exact error code or log line.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What the spec says should happen, with the requirement or design reference.
+      placeholder: "RT-COMP-008: `/readyz` must answer from the cached snapshot only."
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Deterministic steps, plus the commands run and their output.
+      placeholder: |
+        1. `cargo run -p okakid`
+        2. `curl -s localhost:8080/readyz`
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, GPU and driver version, `okakid`/`okaki-engine` commit and build type.
+      placeholder: |
+        Windows 11 23H2, RTX 3090, driver 5xx.xx, okaki <commit>, Debug
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: >-
+        Pick exactly one subsystem area. Issue forms cannot apply a label from a dropdown answer, so
+        this is a request: a maintainer applies the matching `area:*` label at triage.
+      options:
+        - "area:control-plane"
+        - "area:engine"
+        - "area:api"
+        - "area:model"
+        - "area:admin"
+        - "area:console"
+        - "area:observability"
+        - "area:performance"
+        - "area:release"
+        - "area:governance"
+        - "area:security"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: failclosed
+    attributes:
+      label: Fail-closed check
+      description: Okaki must never degrade silently (see `AGENTS.md`).
+      options:
+        - label: This bug could allow a silent degradation or a policy bypass.
+        - label: This bug affects admission, compatibility, memory budgeting, token/auth handling, loopback binding, or shutdown/restart.
+
+  - type: textarea
+    id: severity
+    attributes:
+      label: Impact
+      description: Who is affected and how badly; whether a workaround exists.
