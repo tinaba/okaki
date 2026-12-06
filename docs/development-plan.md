@@ -354,9 +354,9 @@ v0.1.0 tagged with the manifest digest.
 2. **Size:** target ≤ ~400 non-generated lines; split by layer (e.g. matrix rows separate from
    kernel implementations) rather than shipping a milestone component at once. Generated code,
    vendored vectors, and lockfiles do not count but must be reviewable separately.
-3. **Traceability:** every PR body references requirement IDs (`Implements RT-ADM-004`) and,
-   where applicable, design sections and review-record IDs. `docs/requirements.md` is never
-   touched outside a DOC-002 trio.
+3. **Traceability:** every PR body references requirement IDs (`Implements RT-ADM-004`), the
+   task issue that tracks it (`Refs #<n>`, §11), and, where applicable, design sections and
+   review-record IDs. `docs/requirements.md` is never touched outside a DOC-002 trio.
 4. **Conventions:** conventional commits; Copilot App co-author trailer; PR template copied
    verbatim with test **commands and results**; squash-merge with branch deletion on
    authorization (pr-workflow skill).
@@ -395,7 +395,8 @@ milestones archived raw data as they went (required), M14 is short.
   M14 2 — **~37 weeks single-track, ~20–24 weeks with two parallel tracks**. Numbers are
   planning anchors for the TF validity review, not commitments (A-4).
 - Weekly PjM report: PRs merged/open/blocked, requirement-ID burn-down against requirements
-  §20 verification families, risk register deltas, certified-runner status.
+  §20 verification families, risk register deltas, certified-runner status. All of these are
+  read from Issues and Milestones (§11), not maintained separately.
 - Milestone exit adds a row to the change history below.
 
 ## 9. Risk Register
@@ -413,15 +414,69 @@ milestones archived raw data as they went (required), M14 is short.
 
 ## 10. Definition of Done
 
-A milestone is done only when: all its PRs are merged and green; exit-criteria tests are in CI
-and passing on `main`; every new `OKK-*` code emitted by the milestone has a registry entry and
-a runbook; requirement burn-down rows are updated; and the gate sequence of §6 has run.
+A milestone is done only when: all its PRs are merged and green; its epic issue and sub-issues
+are closed (§11); exit-criteria tests are in CI and passing on `main`; every new `OKK-*` code
+emitted by the milestone has a registry entry and a runbook; requirement burn-down rows are
+updated; and the gate sequence of §6 has run.
 v0.1.0 itself is done only when every P0 requirement maps to executed evidence (requirements
 §20), all P0 acceptance scenarios pass on the certified environment, the release manifest
 digests everything (REL-006), and no P0 placeholder, waiver, or developer override remains
 (REL-005, DOC-004) — the conditions of requirements §23 applied to v0.1.0.
 
-## 11. Change History
+## 11. Issue Tracking
+
+Progress and task management live in GitHub **Issues** and **Milestones**. This plan remains the
+source of the *decomposition* — what the work is, why it exists, and in what order — but it is no
+longer the live status board. Every remaining task through the v0.1.0 release is registered as an
+issue.
+
+### 11.1 Structure
+
+| Object | Meaning |
+|---|---|
+| **Milestone** `M3` … `M14` | One planned milestone. Its description carries the plan goal, exit criteria, acceptance scenarios, and dependencies from §3/§4. |
+| **Epic issue** `[Mn] <milestone name>` | Parent tracking issue of a milestone. Carries the same goal and exit criteria plus the §6 sign-off sequence. |
+| **Task issue** `PR-0NN: <plan row>` | One issue per planned pull request in §4, created as a sub-issue of its milestone epic. The body carries that plan row's requirement and design references. |
+| **Cross-cutting issue** | Work the plan references but does not decompose into a single PR: certified-runner provisioning (A-3/R-2), conformance-vector sourcing (A-5/R-4), Windows CUDA build verification, certified matrix version fields, and the pre-release security review of the deferred items. |
+
+M0–M2 are complete; their plan rows are kept here as the historical record and are not
+re-registered as open issues.
+
+### 11.2 Labels
+
+- `area:*` routes by subsystem: `control-plane`, `engine`, `api`, `model`, `admin`, `console`,
+  `observability`, `performance`, `release`, `governance`, `security`.
+- `type:*` states the role: `epic`, `task`, `spike`, `decision`, `docs`, `blocked`.
+  `type:spike` marks a time-boxed probe (PR-043, PR-069); `type:decision` marks an open design
+  decision from `docs/design.md` §16; `type:blocked` marks work stopped on an external dependency.
+
+Every open issue carries exactly one `area:*` and one `type:*` label, plus a milestone whenever it
+belongs to one.
+
+### 11.3 Dependencies
+
+Ordering is expressed with GitHub's native *blocked by* / *blocks* relations, so the critical path
+of §7 and the parallel tracks are readable from the issue graph without this document.
+Completed milestones are recorded as complete in issue text rather than as open blockers.
+
+### 11.4 Reporting
+
+The weekly PjM report (§8) and the milestone exit records (§6) read their state from Issues:
+open/closed counts per milestone, sub-issue progress on each epic, and the blocked-issue list.
+No document restates a task list that Issues do not carry.
+
+### 11.5 Working rules
+
+1. A PR references its task issue (`Refs #<n>`), and closes it when the issue is the whole PR.
+2. Work not covered by a task issue gets an issue first. New ambiguities found during coding
+   become `type:decision` issues tied to an OD-n entry (A-6); code does not invent normative
+   behaviour.
+3. Promoting anything out of the §1 exclusion list needs an approved change (R-6), recorded on
+   the issue before any code lands.
+4. Milestone exit closes the epic and its open sub-issues; the exit record still lands in the
+   change history of §12.
+
+## 12. Change History
 
 - 0.0.1 — Initial plan by PjM: v0.1.0 = first certified release (A-1); 15 milestones
   (M0…M14), 91 planned PRs; review workflow assigned (TF: progress validity; PSE: technical
@@ -453,3 +508,11 @@ digests everything (REL-006), and no P0 placeholder, waiver, or developer overri
   shutdown verified locally. Open items: NVML path exercised only via fake probe on
   CI (real-3090 evidence deferred to A-3); Windows CUDA build verification pending
   on this PR's `engine-windows` job.
+- 0.0.4 — Progress management migrated to GitHub Issues and Milestones (§11): 12 milestones
+  M3…M14, 12 milestone epic issues, one task issue per remaining planned PR (PR-023…PR-091),
+  and 6 cross-cutting issues for work the plan did not decompose into a single PR
+  (certified runner, conformance-vector corpus, Windows CUDA build verification, certified
+  matrix version fields, pre-release security review, issue-tracking adoption). The four
+  pre-existing issues are triaged into the new scheme rather than duplicated. This document
+  and `docs/design.md` §16 keep their normative content; §5, §8 and §10 now reference the
+  issue graph instead of restating task lists.

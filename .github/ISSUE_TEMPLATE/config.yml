@@ -1,0 +1,20 @@
+blank_issues_enabled: false
+
+contact_links:
+  - name: Requirements (normative)
+    url: https://github.com/tinaba/okaki/blob/main/docs/requirements.md
+    about: >-
+      Requirement IDs are the traceability currency. Check whether the behaviour you need is
+      already specified before filing new work.
+  - name: Basic design and open decisions
+    url: https://github.com/tinaba/okaki/blob/main/docs/design.md
+    about: >-
+      Design decisions, including the open-decision list in §16. A design question starts as a
+      "Decision / open question" issue.
+  - name: Development plan and issue-tracking scheme
+    url: https://github.com/tinaba/okaki/blob/main/docs/development-plan.md
+    about: >-
+      Milestone decomposition, PR policy, review workflow, and the issue-tracking scheme in §11.
+  - name: Runbooks
+    url: https://github.com/tinaba/okaki/tree/main/docs/runbooks
+    about: Operational procedures for `OKK-*` error codes and maintenance actions.

@@ -1,0 +1,68 @@
+name: Documentation
+description: A change to `docs/`, runbooks, schemas, or governance scripts.
+title: "[Docs] "
+labels:
+  - "type:docs"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `docs/requirements.md` is frozen normative input. A change to it must, in the same pull
+        request, include the updated acceptance traces, the affected tests, and a change-history
+        entry (DOC-002, enforced in CI), with the affected requirement IDs in the PR title or
+        body. Never edit it as a side effect.
+
+  - type: textarea
+    id: document
+    attributes:
+      label: Document or script affected
+      description: Paths, with sections where useful.
+      placeholder: "`docs/design.md` §16, `docs/runbooks/quarantine-reset.md`"
+    validations:
+      required: true
+
+  - type: textarea
+    id: change
+    attributes:
+      label: What changes and why
+    validations:
+      required: true
+
+  - type: textarea
+    id: requirement-ids
+    attributes:
+      label: Requirement IDs
+      description: >-
+        Required when `docs/requirements.md` is touched. Leave empty for other documents.
+      placeholder: "DOC-002, RT-COMP-003"
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Governance checks
+      description: Run the gates that touch your area (`AGENTS.md`).
+      options:
+        - label: "`python scripts/validate_requirements.py docs/requirements.md --export build/requirements.json`"
+        - label: "`python scripts/check_runbooks.py`"
+        - label: "`python scripts/gen_errors.py --check`"
+        - label: "`bash scripts/proto_inventory.sh`"
+        - label: "`python scripts/validate_matrix.py`"
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - "area:governance"
+        - "area:control-plane"
+        - "area:engine"
+        - "area:api"
+        - "area:model"
+        - "area:admin"
+        - "area:console"
+        - "area:observability"
+        - "area:performance"
+        - "area:release"
+        - "area:security"
+    validations:
+      required: true

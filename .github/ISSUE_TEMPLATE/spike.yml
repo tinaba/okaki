@@ -1,0 +1,82 @@
+name: Spike / decision
+description: Time-boxed investigation, or an open design question that blocks normative work.
+title: "[Spike] "
+labels:
+  - "type:spike"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use **`type:spike`** for a time-boxed investigation whose result is a recorded finding.
+        Use **`type:decision`** for an open question from `docs/design.md` §16 — that one blocks
+        normative work and must not be resolved by code alone.
+
+        A spike does not change `docs/requirements.md`. Its outcome lands in `docs/` (design,
+        design-review, or a runbook) and is linked from this issue.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - "Spike — investigate and record a finding"
+        - "Decision — resolve an open design question"
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Question to answer
+      description: The specific uncertainty, stated so that a yes/no or a single choice is the answer.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Why it matters now
+      description: Which requirement, milestone, or risk this unblocks.
+      placeholder: "Blocks PR-043 (R-1); M4 admission planner depends on the answer."
+    validations:
+      required: true
+
+  - type: input
+    id: open-decision
+    attributes:
+      label: Open-decision ID
+      description: The `OD-n` entry in `docs/design.md` §16, if this tracks one.
+      placeholder: "OD-4"
+
+  - type: input
+    id: timebox
+    attributes:
+      label: Time-box
+      description: Effort ceiling before the spike must report what it found.
+      placeholder: "2 days"
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected outcome
+      description: Where the result is recorded.
+      placeholder: "`docs/design.md` §16 disposition + a change-history row."
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - "area:control-plane"
+        - "area:engine"
+        - "area:api"
+        - "area:model"
+        - "area:admin"
+        - "area:console"
+        - "area:observability"
+        - "area:performance"
+        - "area:release"
+        - "area:governance"
+        - "area:security"
+    validations:
+      required: true

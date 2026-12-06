@@ -1,0 +1,97 @@
+name: Task
+description: A unit of planned work, normally delivered by one pull request.
+title: "[Task]: "
+labels:
+  - "type:task"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing work.
+
+        One task = one planned pull request. If the task is already in
+        `docs/development-plan.md` §4 as `PR-0NN`, use that issue instead of filing a new one;
+        the title convention is `PR-0NN: <plan row>`.
+
+        Normative behaviour comes from `docs/requirements.md` and `docs/design.md`. An issue
+        describes work; it never overrides them.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / scope
+      description: What is being built or fixed, and what is explicitly out of scope for this task.
+      placeholder: |
+        Build and test the GGUF header/metadata reader.
+
+        Out of scope: tensor data paging, chat templates.
+    validations:
+      required: true
+
+  - type: textarea
+    id: requirements
+    attributes:
+      label: Requirement IDs
+      description: Requirement IDs this task implements or verifies (for example `RT-MOD-001`, `ARC-003`).
+      placeholder: "RT-MOD-001, RT-MOD-002"
+    validations:
+      required: true
+
+  - type: textarea
+    id: design
+    attributes:
+      label: Design references
+      description: Sections of `docs/design.md`, review-record IDs, or runbooks that shape the work.
+      placeholder: "design §3.3, §6.2; EE-01"
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Pick exactly one subsystem area.
+      options:
+        - "area:control-plane"
+        - "area:engine"
+        - "area:api"
+        - "area:model"
+        - "area:admin"
+        - "area:console"
+        - "area:observability"
+        - "area:performance"
+        - "area:release"
+        - "area:governance"
+        - "area:security"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: tracking
+    attributes:
+      label: Tracking
+      description: Required before the task is picked up.
+      options:
+        - label: This task is a sub-issue of its milestone epic (`[Mn] …`).
+        - label: This issue is assigned to its milestone (`M3` … `M14`).
+        - label: Any prerequisite issue is recorded with a native *blocked by* link.
+        - label: The parent issue is referenced in the pull request (`Refs #<n>`).
+
+  - type: checkboxes
+    id: done
+    attributes:
+      label: Definition of done
+      description: From `docs/development-plan.md` §10.
+      options:
+        - label: Implementation merged and CI green on `main`.
+        - label: Tests cover the new or changed behaviour.
+        - label: Every new `OKK-*` code emitted has a registry entry and a runbook.
+        - label: Documentation and comments updated.
+        - label: Governance gates pass (fmt, clippy `-D warnings`, clang-tidy, codegen drift, runbooks, matrix).
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: How the result will be checked, including the commands to run.
+      placeholder: |
+        `cargo test -p okaki-model`
+        `cargo clippy --workspace --all-targets -- -D warnings`

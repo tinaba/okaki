@@ -45,6 +45,29 @@ compatibility gate) are complete; **M3 (model ingest: GGUF loader, tokenizer, ch
 is next. Work is decomposed in `docs/development-plan.md`; requirement IDs (e.g. `RT-COMP-003`,
 `ARC-002`) are the traceability currency — reference them in commits and PRs.
 
+### Progress tracking: GitHub Issues
+
+Task and progress management lives in GitHub **Issues** and **Milestones**, not in the planning
+documents (`docs/development-plan.md` §11 is the normative description of the scheme):
+
+- **Milestones** `M3` … `M14` carry each milestone's goal, exit criteria, acceptance scenarios,
+  and dependencies, plus live open/closed counts.
+- **Epic issues** `[Mn] <milestone name>` are the parents of that milestone's work and carry the
+  milestone sign-off sequence.
+- **Task issues** `PR-0NN: …` are one per planned pull request; the plan row's requirement and
+  design references are in the issue body. Reference the issue from the PR (`Refs #<n>`, or
+  `Closes #<n>` when the issue is the whole PR).
+- **Labels**: exactly one `area:*` (`control-plane`, `engine`, `api`, `model`, `admin`,
+  `console`, `observability`, `performance`, `release`, `governance`, `security`) and one
+  `type:*` (`epic`, `task`, `spike`, `decision`, `docs`, `blocked`) per issue, plus a milestone
+  whenever the work belongs to one.
+- **Dependencies** use GitHub's native *blocked by* / *blocks* so the critical path is readable
+  from the issue graph.
+- Work that is not already covered by an issue gets an issue first. Use `.github/ISSUE_TEMPLATE/`
+  so new issues stay consistent with this scheme. Normative behaviour still comes from
+  `docs/requirements.md` and `docs/design.md`; an issue never overrides them, and a found
+  ambiguity becomes a `type:decision` issue tied to an open-decision entry (`docs/design.md` §16).
+
 `docs/requirements.md` is **frozen normative input**: never edit it as a side effect. A
 requirements change must include, in the same PR, the updated acceptance traces, affected tests,
 and a change-history entry (DOC-002, enforced in CI), with the affected requirement IDs in the
@@ -131,6 +154,8 @@ CI) take precedence on conflict.
    above? Wrong behavior, silent degradation, and spec drift are blocking.
 2. **Requirements traceability** — the PR references the requirement ID(s) it implements or
    changes; behavior changes are reflected in acceptance scenarios/tests where applicable.
+   The PR also references the task issue that tracks it (`Refs #<n>`, or `Closes #<n>` when the
+   issue is the whole PR); unplanned work should already have an issue.
 3. **Safety-relevant logic** — admission, compatibility, memory budgeting, token/auth
    handling, loopback binding, shutdown and restart paths get extra scrutiny; these are the
    fail-closed surfaces.
