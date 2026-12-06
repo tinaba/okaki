@@ -9,8 +9,8 @@ contact_links:
   - name: Basic design and open decisions
     url: https://github.com/tinaba/okaki/blob/main/docs/design.md
     about: >-
-      Design decisions, including the open-decision list in §16. A design question starts as a
-      "Decision / open question" issue.
+      Design decisions, including the open-decision list in §16. An open design question is filed
+      with the **Design decision** form (`type:decision`).
   - name: Development plan and issue-tracking scheme
     url: https://github.com/tinaba/okaki/blob/main/docs/development-plan.md
     about: >-

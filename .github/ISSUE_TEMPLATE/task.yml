@@ -48,7 +48,9 @@ body:
     id: area
     attributes:
       label: Area
-      description: Pick exactly one subsystem area.
+      description: >-
+        Pick exactly one subsystem area. Issue forms cannot apply a label from a dropdown answer, so
+        this is a request: a maintainer applies the matching `area:*` label at triage.
       options:
         - "area:control-plane"
         - "area:engine"
@@ -72,6 +74,7 @@ body:
       options:
         - label: This task is a sub-issue of its milestone epic (`[Mn] …`).
         - label: This issue is assigned to its milestone (`M3` … `M14`).
+        - label: A maintainer has applied exactly one `area:*` and one `type:*` label at triage.
         - label: Any prerequisite issue is recorded with a native *blocked by* link.
         - label: The parent issue is referenced in the pull request (`Refs #<n>`).
 

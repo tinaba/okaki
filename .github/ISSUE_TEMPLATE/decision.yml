@@ -1,0 +1,72 @@
+name: Design decision
+description: An open design question that blocks normative work and cannot be resolved by code alone.
+title: "[Decision] "
+labels:
+  - "type:decision"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use **this** form for an open question from `docs/design.md` §16 — the work it blocks must
+        not be resolved by code inventing normative behaviour. For a time-boxed investigation whose
+        result is a recorded finding, use the **Spike** form instead.
+
+        A decision never changes `docs/requirements.md` on its own. Its disposition lands in
+        `docs/design.md` §16 (or `docs/design-review.md`) and a change-history row records it.
+
+  - type: input
+    id: open-decision
+    attributes:
+      label: Open-decision ID
+      description: The `OD-n` entry in `docs/design.md` §16. Add the entry if it does not exist yet.
+      placeholder: "OD-4"
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: The uncertainty, stated so that a yes/no or a single choice is the answer.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Why it blocks
+      description: Which requirement, milestone, or task issue is waiting on this answer.
+      placeholder: "Blocks PR-043 (R-1); M4 admission planner depends on the answer."
+    validations:
+      required: true
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected outcome
+      description: The decision to record and where it lands.
+      placeholder: "Disposition in `docs/design.md` §16 + a change-history row."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: >-
+        Pick exactly one subsystem area. Issue forms cannot apply a label from a dropdown answer, so
+        this is a request: a maintainer applies the matching `area:*` label at triage.
+      options:
+        - "area:control-plane"
+        - "area:engine"
+        - "area:api"
+        - "area:model"
+        - "area:admin"
+        - "area:console"
+        - "area:observability"
+        - "area:performance"
+        - "area:release"
+        - "area:governance"
+        - "area:security"
+    validations:
+      required: true

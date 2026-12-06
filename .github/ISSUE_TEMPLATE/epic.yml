@@ -28,7 +28,10 @@ body:
     id: area
     attributes:
       label: Primary area
-      description: The subsystem the milestone is mostly about.
+      description: >-
+        The subsystem the milestone is mostly about. Issue forms cannot apply a label from a
+        dropdown answer, so this is a request: a maintainer applies the matching `area:*` label at
+        triage.
       options:
         - "area:model"
         - "area:engine"

@@ -55,6 +55,9 @@ body:
     id: area
     attributes:
       label: Area
+      description: >-
+        Pick exactly one subsystem area. Issue forms cannot apply a label from a dropdown answer, so
+        this is a request: a maintainer applies the matching `area:*` label at triage.
       options:
         - "area:control-plane"
         - "area:engine"

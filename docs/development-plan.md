@@ -453,6 +453,12 @@ re-registered as open issues.
 Every open issue carries exactly one `area:*` and one `type:*` label, plus a milestone whenever it
 belongs to one.
 
+Issue forms cannot apply a label chosen in the form body — only the form's own `labels` list is
+applied at submission. The `Area` answer in a form is therefore a request, not a label, and a
+maintainer applies the matching `area:*` label at triage. The five issue forms each carry their
+static `type:*` label; `type:spike` and `type:decision` are separate forms, because a form cannot
+switch its own label.
+
 ### 11.3 Dependencies
 
 Ordering is expressed with GitHub's native *blocked by* / *blocks* relations, so the critical path
