@@ -162,11 +162,22 @@ oracle. This milestone establishes the correctness bar for everything that follo
 
 | PR | Scope | Requirement / design refs |
 |---|---|---|
-| PR-023 | GGUF parser: bounded allocation ceilings from file size, overflow-checked tensor geometry, hardening corpus | SEC-006, design §3.2 loader |
-| PR-024 | Metadata extraction: architecture, quantization, tokenizer params, chat template; tensor-table summary + registration-time summary cache | RT-ADM-002 input, NFR-P-007 prep |
-| PR-025 | Tokenizer (per GGUF tokenizer spec) + `tests/conformance/` vector runner wired in CI | REF-008, A-5, design §14.2 |
-| PR-026 | Bounded Jinja-subset parser/renderer + versioned subset spec (`schema/templates/`) + fail-closed registration check + template-support-matrix data | TF-02, design §7.3 |
+| PR-023a | GGUF reader primitives: magic/version/alignment, bounded read cursor whose ceilings are derived from the file size, overflow-checked header and metadata-KV parsing; hand-built minimal fixtures | SEC-006, design §3.2 loader |
+| PR-023b | Tensor table / index parsing (overflow-checked offsets, alignment, shapes), tensor-name and KV validation, hardening corpus (malformed/truncated/adversarial generator + fuzz-lite harness), error codes and runbooks | SEC-006, design §3.2 loader |
+| PR-024a | Engine-side metadata extraction: architecture, quantization / token type, tokenizer params, raw chat template; typed tensor-table summary and unit tests (no proto change) | RT-ADM-002 input, design §3.2 |
+| PR-024b | Control-plane registration-time summary cache: `ModelSummary` type, digest, persistence, and the NFR-P-007 indexed read path (acquisition wiring stays in M8). Held by the open engine↔control-plane metadata-boundary decision (issue #112, proposed as OD-7 in `docs/design.md` §16) | NFR-P-007, RT-ADM-002 input, OD-7 |
+| PR-025a | `tests/conformance/` harness: vector format, runner, CI job, and `scripts/ci_paths.sh` area mapping — skeleton with no implementation yet | REF-008, A-5, design §14.2 |
+| PR-025b | Tokenizer per the GGUF tokenizer spec: vocab/merges, pre-tokenizer subset, special and added tokens, encode/decode; BPE first so the vectors go green | REF-008, A-5, design §7.3, §14.2 |
+| PR-026a | `schema/templates/jinja-subset.yaml`: versioned subset spec listing supported and unsupported constructs — specification only | TF-02, design §7.3 |
+| PR-026b | Bounded Jinja-subset parser/renderer (lexer, parser, non-recursive evaluator with depth and size ceilings) plus unit and property tests | TF-02, design §7.3 |
+| PR-026c | Template-support-matrix data (construct × model family), fail-closed registration check, and `chat_template_digest` computation and storage (no console/CLI surface) | TF-02, RT-ADM-002 input, design §7.3 |
 | PR-027 | Path security: Windows canonicalization, approved roots, `..`/drive-absolute/device/ADS/reparse rejection + traversal corpus | SEC-007 |
+
+**Split note:** PR-023…PR-026 are decomposed into lettered sub-PRs because the scope of each
+original row exceeds the §5 limit of roughly 400 non-generated lines with one concern per PR.
+The suffixes are local to M3 — PR-028…PR-091 keep their numbering, and PR-027 needs no split.
+Additional tokenizer families (WordPiece, Unigram) are added as a follow-up row only if the
+seeded certified model list requires them.
 
 **Exit criteria:** malformed-truncation and adversarial-vector corpora fail closed; tokenizer and
 template vectors green for the seeded certified model list; no unbounded allocation under fuzz-lite.
@@ -405,7 +416,7 @@ milestones archived raw data as they went (required), M14 is short.
 |---|---|---|---|
 | R-1 | Custom-kernel throughput misses NFR-P gates (§13.2 decode/TTFT/hybrid ≥8 tok/s) | High / blocks release | PR-043 spike from M5 start; tuning budget inside M13; TF re-validates gate feasibility at M5 exit before serving work scales (PSE) |
 | R-2 | Certified 3090 runner unavailable or flaky | Medium / blocks M13, M14 evidence | Provisioning starts M0; nightly smoke from M2; fingerprinting detects config drift (PjM) |
-| R-3 | Chat-template subset misses a certified model family late (TF-02 class) | Medium / rework | Seed template matrix data in PR-026 with broad family sampling; PM-visible fail-closed UX so misses are user-legible (PSE/PM) |
+| R-3 | Chat-template subset misses a certified model family late (TF-02 class) | Medium / rework | Seed template matrix data in PR-026c with broad family sampling; PM-visible fail-closed UX so misses are user-legible (PSE/PM) |
 | R-4 | Conformance-vector licensing stalls a component | Medium | REF-004…006 records land in PR-006 with alternates; vectors are gate-not-invent (A-5) (PjM) |
 | R-5 | Grammar constrained-decoding (OD-2) scope creep | Medium | JSON-Schema-first ruling in PR-048; extensions need ARC-005-style gate (PSE) |
 | R-6 | Scope creep from P1 items | Medium | §1 exclusion list is binding; PjM rejects; any promotion needs an approved change (PjM) |
@@ -522,3 +533,12 @@ No document restates a task list that Issues do not carry.
   pre-existing issues are triaged into the new scheme rather than duplicated. This document
   and `docs/design.md` §16 keep their normative content; §5, §8 and §10 now reference the
   issue graph instead of restating task lists.
+- 0.0.5 — M3 re-decomposition (PjM record): §4 M3 splits PR-023…PR-026 into lettered sub-PRs
+  (PR-023a/b, PR-024a/b, PR-025a/b, PR-026a/b/c) because each original row's scope exceeds the
+  one-concern / ≈400-non-generated-line limit in §5; PR-027 is unchanged. The suffixes are local
+  to M3, so PR-028…PR-091 and the 91-PR count stay valid, and no requirement or design text
+  changes. Task issues are re-scoped to one slice each and the remaining slices are filed as new
+  issues; ordering is carried only by native *blocked by* relations (§11.3). PR-024b is gated on
+  the open engine↔control-plane metadata-boundary decision (issue #112; proposed as OD-7 for
+  `docs/design.md` §16, not yet recorded there). Additional tokenizer families beyond BPE are
+  out of M3 scope unless the seeded certified model list requires them.
