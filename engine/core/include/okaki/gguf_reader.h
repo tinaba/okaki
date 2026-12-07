@@ -8,9 +8,10 @@
 // (REF-002/REF-003).
 //
 // Scope of this file: magic/version detection, the alignment primitives, a
-// bounded read cursor, and overflow-checked header + metadata-KV parsing.
-// Semantic validation (key naming, tensor names, UTF-8 checks), the tensor
-// table, and the OKK-* error mapping belong to PR-023b.
+// bounded read cursor, overflow-checked header + metadata-KV parsing, and the
+// mapping from a parse status onto a registered OKK-* code. The tensor table
+// lives in okaki/gguf_tensor_table.h (PR-023b-1); metadata semantic lint
+// (key naming, UTF-8 checks) stays out of the engine's bounded parse.
 #pragma once
 
 #include <bit>
@@ -73,9 +74,21 @@ enum class GgufStatus : std::uint8_t {
     kInvalidBool,         // a boolean byte other than 0 or 1
     kLimitExceeded,       // a declared count/length/depth beyond its ceiling
     kOffsetOverflow,      // aligned offset arithmetic would wrap
+    // Tensor-table statuses (see okaki/gguf_tensor_table.h).
+    kInvalidTensorName,      // name too long, or containing an embedded NUL
+    kDuplicateTensorName,    // two tensors declare the same name
+    kInvalidTensorShape,     // too many dimensions, a negative extent, or an overflowing product
+    kInvalidTensorType,      // a tensor type code outside the specification
+    kUnalignedTensorOffset,  // a tensor offset that is not a multiple of the alignment
+    kOffsetOutOfRange,       // a declared offset that points past the end of the input
 };
 
 const char* gguf_status_name(GgufStatus status) noexcept;
+
+// The registered OKK-* code (`schema/errors.yaml`) an operator is shown for a
+// parse failure, or `nullptr` for kOk. The registry is append-only, so this
+// mapping only ever adds codes.
+const char* gguf_status_error_code(GgufStatus status) noexcept;
 
 // --- limits -----------------------------------------------------------------
 

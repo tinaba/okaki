@@ -179,6 +179,14 @@ The suffixes are local to M3 — PR-028…PR-091 keep their numbering, and PR-02
 Additional tokenizer families (WordPiece, Unigram) are added as a follow-up row only if the
 seeded certified model list requires them.
 
+PR-023b is further split into **PR-023b-1** (bounded tensor-table/index parsing plus its
+unit tests and the `OKK-MDL-GGUF-*` codes and runbook) and **PR-023b-2** (the hardening
+corpus: malformed/truncated/adversarial generator and the fuzz-lite harness). The parser and
+the corpus generator are separate concerns and together they overrun the §5 limit; the corpus
+also needs the parser's status surface to exist first, so the split is also a dependency
+order. PR-023b-1 keeps one concern — parsing — and defers everything that only *tests* the
+parser.
+
 **Exit criteria:** malformed-truncation and adversarial-vector corpora fail closed; tokenizer and
 template vectors green for the seeded certified model list; no unbounded allocation under fuzz-lite.
 
@@ -542,3 +550,10 @@ No document restates a task list that Issues do not carry.
   the open engine↔control-plane metadata-boundary decision (issue #112; proposed as OD-7 for
   `docs/design.md` §16, not yet recorded there). Additional tokenizer families beyond BPE are
   out of M3 scope unless the seeded certified model list requires them.
+  - 0.0.6 — PR-023b split (impl record): §4 M3 splits PR-023b into **PR-023b-1** (bounded
+    tensor-table parsing, its `OKK-MDL-GGUF-*` codes and runbook) and **PR-023b-2** (the
+    hardening corpus generator and fuzz-lite harness), because parser and corpus are separate
+    concerns and together exceed the §5 limit; the corpus additionally needs the parser's
+    status surface first. No requirement or design text changes and the 91-PR count is
+    unchanged — the suffixes stay local to M3. Recorded alongside OD-7 being accepted in
+    `docs/design.md` §16.
