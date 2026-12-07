@@ -2,17 +2,16 @@
 // closed with a specific status, and every accepted shape must leave the cursor
 // exactly on the tensor-data region. Fixtures are hand-built byte sequences;
 // the adversarial corpus lands with PR-023b-2.
-//
-// Asserts are compiled in whenever NDEBUG is absent. CI configures without a
-// CMAKE_BUILD_TYPE, so asserts are live there; issue #122 tracks the
-// Release-configuration gap.
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
+
+// Supplies a live <cassert>: it undefines NDEBUG before including it, which a
+// per-test `#undef` cannot do reliably (see #122).
+#include "okaki/testing/assert_liveness.h"
 
 #include "okaki/gguf_reader.h"
 #include "okaki/gguf_tensor_table.h"
@@ -142,6 +141,9 @@ bytes valid_two_tensor_fixture() {
 }  // namespace
 
 int main() {
+    if (const int liveness = okaki::testing::guard_assertions_are_live(); liveness != 0) {
+        return liveness;
+    }
     // --- limits derived from the file size ---------------------------------
     {
         const auto tiny = tensor_limits_for_file_size(kMinTensorRecordBytes * 3);
