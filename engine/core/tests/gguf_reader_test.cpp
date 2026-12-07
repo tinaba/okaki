@@ -244,42 +244,49 @@ int main() {
     // --- value types and payloads ------------------------------------------
     {
         Fixture f;
-        write_header(f, kSupportedGgufVersion, 0, 6);
+        write_header(f, kSupportedGgufVersion, 0, 7);
         f.key_value("a.u8", static_cast<std::uint32_t>(GgufValueType::kUint8));
         f.u8(0xFE);
         f.key_value("b.i8", static_cast<std::uint32_t>(GgufValueType::kInt8));
         f.u8(0xFF);  // -1, sign-extended into the 64-bit payload
-        f.key_value("c.i32", static_cast<std::uint32_t>(GgufValueType::kInt32));
+        f.key_value("c.i16", static_cast<std::uint32_t>(GgufValueType::kInt16));
+        f.u16(0x8000u);  // -32768
+        f.key_value("d.i32", static_cast<std::uint32_t>(GgufValueType::kInt32));
         f.u32(0xFFFF'FF80u);  // -128
-        f.key_value("d.f32", static_cast<std::uint32_t>(GgufValueType::kFloat32));
+        f.key_value("e.f32", static_cast<std::uint32_t>(GgufValueType::kFloat32));
         f.u32(std::bit_cast<std::uint32_t>(1.5f));
-        f.key_value("e.f64", static_cast<std::uint32_t>(GgufValueType::kFloat64));
+        f.key_value("f.f64", static_cast<std::uint32_t>(GgufValueType::kFloat64));
         f.u64(std::bit_cast<std::uint64_t>(-0.25));
-        f.key_value("f.bool", static_cast<std::uint32_t>(GgufValueType::kBool));
+        f.key_value("g.bool", static_cast<std::uint32_t>(GgufValueType::kBool));
         f.u8(1);
 
         auto result = parse_all(f.buffer());
         assert(result.status == GgufStatus::kOk);
-        assert(result.entries.size() == 6);
+        assert(result.entries.size() == 7);
         assert(result.entries[0].value.integer == 0xFE);
+        // Every signed width must sign-extend across the whole 64-bit payload.
+        // Comparing only the low bits would let a zero-extending widening pass.
         assert(result.entries[1].value.integer == 0xFFFF'FFFF'FFFF'FFFFull);
+        assert(result.entries[2].value.integer == 0xFFFF'FFFF'FFFF'8000ull);
+        assert(result.entries[3].value.integer == 0xFFFF'FFFF'FFFF'FF80ull);
         assert(static_cast<std::int64_t>(result.entries[1].value.integer) == -1);
-        assert(static_cast<std::int32_t>(result.entries[2].value.integer) == -128);
-        assert(result.entries[3].value.as_float32() == 1.5f);
-        assert(result.entries[4].value.as_float64() == -0.25);
-        assert(result.entries[5].value.integer == 1);
+        assert(static_cast<std::int64_t>(result.entries[2].value.integer) == -32768);
+        assert(static_cast<std::int64_t>(result.entries[3].value.integer) == -128);
+        assert(result.entries[4].value.as_float32() == 1.5f);
+        assert(result.entries[5].value.as_float64() == -0.25);
+        assert(result.entries[6].value.integer == 1);
 
         // Only 0 and 1 are booleans.
         Fixture bad_bool;
         write_header(bad_bool, kSupportedGgufVersion, 0, 1);
-        bad_bool.key_value("g.bool", static_cast<std::uint32_t>(GgufValueType::kBool));
+        bad_bool.key_value("h.bool", static_cast<std::uint32_t>(GgufValueType::kBool));
         bad_bool.u8(2);
         assert(parse_all(bad_bool.buffer()).status == GgufStatus::kInvalidBool);
 
         // Type code 13 is outside the specification.
         Fixture unknown_type;
         write_header(unknown_type, kSupportedGgufVersion, 0, 1);
-        unknown_type.key_value("h.unknown", 13);
+        unknown_type.key_value("i.unknown", 13);
         unknown_type.u8(0);
         assert(parse_all(unknown_type.buffer()).status == GgufStatus::kInvalidValueType);
     }
