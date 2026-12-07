@@ -557,3 +557,19 @@ No document restates a task list that Issues do not carry.
     status surface first. No requirement or design text changes and the 91-PR count is
     unchanged — the suffixes stay local to M3. Recorded alongside OD-7 being accepted in
     `docs/design.md` §16.
+- 0.0.7 — OD-8 recorded (design record): `docs/design.md` §16 gains **OD-8** — GGUF tensor
+  `type` codes that upstream has left unassigned (4, 5, 31–33, 36–38 at the pinned revision)
+  are **rejected at tensor-table parse** instead of being accepted up to the format ceiling;
+  the accepted set is deliberately **not** pinned, so `kMaxGgufTensorType` stays a ceiling.
+  Rationale: the reference states its type enum mirrors a header that gains new values, so an
+  allowlist would reject a valid new model — an availability regression, not a fail-closed win.
+  The rejection surfaces as the existing `OKK-MDL-GGUF-MALFORMED`, so no error-registry change
+  and no codegen. Observed facts and the refresh rule (re-derived by review at reference-record
+  review time; vendoring the upstream header for a test comparison is barred by REF-002/REF-003)
+  are pinned in `docs/references/gguf-spec.md` as observation record `gguf-spec-type-codes`.
+  Applied to `docs/design.md` §3.2 module `loader`; the `gguf_tensor_table.h` ceiling comment is
+  corrected so it no longer implies the upper bound is the whole check. **PR-023b-2 (issue #124)
+  now carries the parser-side check and its tests** against that reference; §4 row scope and the
+  91-PR count are unchanged. `docs/requirements.md` is untouched — SEC-006 covers bounded
+  resource use on untrusted input, and this is recorded as an interpretation via the OD entry,
+  not a new requirement (issue #129).
