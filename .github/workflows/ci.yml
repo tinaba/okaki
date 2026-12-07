@@ -113,7 +113,10 @@ jobs:
         # vcpkg manifest mode (engine/vcpkg.json) supplies grpc, protobuf and
         # yaml-cpp so the okaki-engine binary is genuinely built here. The
         # Release-only overlay triplet keeps the gRPC build inside the
-        # runner's disk/time budget; test asserts stay live via #undef NDEBUG.
+        # runner's disk/time budget. Note that --config Release is honoured by
+        # the Visual Studio generator, so CMAKE_CXX_FLAGS_RELEASE puts /DNDEBUG
+        # on every test compile; engine/testing/include/okaki/testing/
+        # assert_liveness.h is what keeps engine test asserts live (#122).
         run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_TOOLCHAIN_FILE"
       - name: Build
         run: cmake --build build --config Release

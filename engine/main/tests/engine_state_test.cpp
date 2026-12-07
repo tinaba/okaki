@@ -1,12 +1,12 @@
 // State machine settle semantics (PR-019): CompatFailClosed vs Ready must be
 // driven purely by the compat decision; the gRPC layer maps these onto the
 // proto enum, so correctness here gates every downstream surface.
-#ifndef NDEBUG
-#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
-#endif
-#include <cassert>
 #include <iostream>
 #include <string>
+
+// Supplies a live <cassert>: it undefines NDEBUG before including it, which a
+// per-test `#undef` cannot do reliably (see #122).
+#include "okaki/testing/assert_liveness.h"
 
 #include "okaki/engine_state.h"
 
@@ -16,6 +16,9 @@ using okaki::engine::EngineRuntimeState;
 using okaki::engine::RuntimeState;
 
 int main() {
+    if (const int liveness = okaki::testing::guard_assertions_are_live(); liveness != 0) {
+        return liveness;
+    }
     EngineRuntimeState starting;
     assert(starting.state() == RuntimeState::Starting);
     assert(starting.decision_text().empty());

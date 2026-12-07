@@ -2,16 +2,16 @@
 // fail closed with a specific status, and no fixture may be large enough for a
 // ceiling check to matter. Fixtures are hand-built byte sequences; the
 // adversarial corpus lands with PR-023b.
-#ifndef NDEBUG
-#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
-#endif
 #include <array>
 #include <bit>
-#include <cassert>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
+
+// Supplies a live <cassert>: it undefines NDEBUG before including it, which a
+// per-test `#undef` cannot do reliably (see #122).
+#include "okaki/testing/assert_liveness.h"
 
 #include "okaki/gguf_reader.h"
 
@@ -123,6 +123,9 @@ void append_nested_arrays(Fixture& f, std::uint64_t depth, std::uint32_t leaf) {
 }  // namespace
 
 int main() {
+    if (const int liveness = okaki::testing::guard_assertions_are_live(); liveness != 0) {
+        return liveness;
+    }
     // --- limits derived from the file size ---------------------------------
     {
         const auto tiny = limits_for_file_size(26);
