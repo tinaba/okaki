@@ -2,6 +2,7 @@
 #include "okaki/gguf_reader.h"
 
 #include <algorithm>
+#include <type_traits>
 #include <utility>
 
 namespace okaki::loader {
@@ -109,7 +110,16 @@ GgufStatus read_integer(BoundedCursor& cursor, std::uint64_t& out) {
     if (const GgufStatus status = cursor.read(raw); status != GgufStatus::kOk) {
         return status;
     }
-    out = static_cast<std::uint64_t>(raw);
+    // Widen through a signed 64-bit intermediate so every signed `T` keeps its
+    // sign; converting a signed character type straight to an unsigned type is
+    // what bugprone-signed-char-misuse guards against, and an unsigned
+    // intermediate would zero-extend instead. Unsigned `T` needs no
+    // intermediate, since widening an unsigned value already zero-extends.
+    if constexpr (std::is_signed_v<T>) {
+        out = static_cast<std::uint64_t>(static_cast<std::int64_t>(raw));
+    } else {
+        out = static_cast<std::uint64_t>(raw);
+    }
     return GgufStatus::kOk;
 }
 

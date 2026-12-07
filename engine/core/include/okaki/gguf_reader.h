@@ -54,7 +54,9 @@ constexpr std::uint64_t kMinMetadataKvBytes = 13;
 // large one (design §12: pre-declared allocation ceilings).
 constexpr std::uint64_t kMaxMetadataEntries = 65536;
 constexpr std::uint64_t kMaxMetadataValueBytes = 8ull * 1024 * 1024;
-constexpr std::uint64_t kMaxArrayElements = 1024 * 1024;
+// Every factor carries a 64-bit suffix: an `int` product would be implicitly
+// widened on assignment, which the clang-tidy gate rejects.
+constexpr std::uint64_t kMaxArrayElements = 1024ull * 1024ull;
 constexpr std::uint64_t kMaxMetadataValues = 4ull * 1024 * 1024;
 
 // Arrays nest; the depth bound keeps recursion finite and the total stored
@@ -153,7 +155,11 @@ private:
 
 // --- metadata values --------------------------------------------------------
 
-enum class GgufValueType : std::uint32_t {
+// The value-type codes the GGUF specification defines run 0..12, so a byte is
+// the smallest type that holds the whole set. The wire type field is still
+// read as a 32-bit integer and checked by `is_known_value_type` before any
+// enum is formed, so an out-of-range code never lands in this type.
+enum class GgufValueType : std::uint8_t {
     kUint8 = 0,
     kInt8 = 1,
     kUint16 = 2,
