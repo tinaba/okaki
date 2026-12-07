@@ -27,8 +27,49 @@ const char* gguf_status_name(GgufStatus status) noexcept {
             return "limit exceeded";
         case GgufStatus::kOffsetOverflow:
             return "offset overflow";
+        case GgufStatus::kInvalidTensorName:
+            return "invalid tensor name";
+        case GgufStatus::kDuplicateTensorName:
+            return "duplicate tensor name";
+        case GgufStatus::kInvalidTensorShape:
+            return "invalid tensor shape";
+        case GgufStatus::kInvalidTensorType:
+            return "invalid tensor type";
+        case GgufStatus::kUnalignedTensorOffset:
+            return "unaligned tensor offset";
+        case GgufStatus::kOffsetOutOfRange:
+            return "offset out of range";
     }
     return "unknown status";
+}
+
+const char* gguf_status_error_code(GgufStatus status) noexcept {
+    switch (status) {
+        case GgufStatus::kOk:
+            return nullptr;
+        case GgufStatus::kBadMagic:
+        case GgufStatus::kUnsupportedVersion:
+            // The file is not something okaki could ever load, whatever its
+            // size or provenance.
+            return "OKK-MDL-GGUF-NOT-GGUF";
+        case GgufStatus::kLimitExceeded:
+        case GgufStatus::kOffsetOverflow:
+        case GgufStatus::kOffsetOutOfRange:
+            // Structurally plausible, but beyond a ceiling okaki refuses to
+            // allocate or address for.
+            return "OKK-MDL-GGUF-TOO-LARGE";
+        case GgufStatus::kTruncated:
+        case GgufStatus::kBadAlignment:
+        case GgufStatus::kInvalidValueType:
+        case GgufStatus::kInvalidBool:
+        case GgufStatus::kInvalidTensorName:
+        case GgufStatus::kDuplicateTensorName:
+        case GgufStatus::kInvalidTensorShape:
+        case GgufStatus::kInvalidTensorType:
+        case GgufStatus::kUnalignedTensorOffset:
+            return "OKK-MDL-GGUF-MALFORMED";
+    }
+    return "OKK-MDL-GGUF-MALFORMED";
 }
 
 ReadLimits limits_for_file_size(std::uint64_t file_size) noexcept {

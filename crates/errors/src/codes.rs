@@ -16,6 +16,9 @@ pub const OKK_ENG_HANG: &str = "OKK-ENG-HANG";
 pub const OKK_SRV_OVERLOADED: &str = "OKK-SRV-OVERLOADED";
 pub const OKK_ADM_0001: &str = "OKK-ADM-0001";
 pub const OKK_SEC_0102: &str = "OKK-SEC-0102";
+pub const OKK_MDL_GGUF_NOT_GGUF: &str = "OKK-MDL-GGUF-NOT-GGUF";
+pub const OKK_MDL_GGUF_MALFORMED: &str = "OKK-MDL-GGUF-MALFORMED";
+pub const OKK_MDL_GGUF_TOO_LARGE: &str = "OKK-MDL-GGUF-TOO-LARGE";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -30,6 +33,9 @@ pub const ALL_CODES: &[&str] = &[
     OKK_SRV_OVERLOADED,
     OKK_ADM_0001,
     OKK_SEC_0102,
+    OKK_MDL_GGUF_NOT_GGUF,
+    OKK_MDL_GGUF_MALFORMED,
+    OKK_MDL_GGUF_TOO_LARGE,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -143,5 +149,35 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0010",
         http: 401,
         runbook: "docs/runbooks/engine-instance-token.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-GGUF-NOT-GGUF",
+        severity: "error",
+        component: "MDL",
+        explanation: "The file is not a GGUF model okaki can read (wrong magic, or a format version the reader refuses).",
+        remediation: "Re-download the model from its publisher and check the file header; do not rename a non-GGUF file to look like one.",
+        kb: "OKK-KB-0012",
+        http: 422,
+        runbook: "docs/runbooks/model-gguf-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-GGUF-MALFORMED",
+        severity: "error",
+        component: "MDL",
+        explanation: "The GGUF structure is internally inconsistent (truncated record, bad tensor name, shape, type, or offset).",
+        remediation: "Discard the file and re-acquire it from the publisher; a structurally inconsistent file is never repaired in place.",
+        kb: "OKK-KB-0013",
+        http: 422,
+        runbook: "docs/runbooks/model-gguf-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-GGUF-TOO-LARGE",
+        severity: "error",
+        component: "MDL",
+        explanation: "The GGUF declares counts, offsets, or sizes beyond the ceiling okaki will allocate or address for.",
+        remediation: "Use a smaller quantisation of the same model, or raise the documented ceiling deliberately; do not bypass the bound at runtime.",
+        kb: "OKK-KB-0014",
+        http: 422,
+        runbook: "docs/runbooks/model-gguf-rejected.md",
     },
 ];

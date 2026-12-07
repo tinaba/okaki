@@ -134,3 +134,33 @@ errors:
     http: 401
     runbook: docs/runbooks/engine-instance-token.md
     requirement: "SEC-005 (design §5.3)"
+
+  - code: OKK-MDL-GGUF-NOT-GGUF
+    severity: error
+    component: MDL
+    explanation: "The file is not a GGUF model okaki can read (wrong magic, or a format version the reader refuses)."
+    remediation: "Re-download the model from its publisher and check the file header; do not rename a non-GGUF file to look like one."
+    kb: OKK-KB-0012
+    http: 422
+    runbook: docs/runbooks/model-gguf-rejected.md
+    requirement: "RT-MOD-*, SEC-006 (design §3.2)"
+
+  - code: OKK-MDL-GGUF-MALFORMED
+    severity: error
+    component: MDL
+    explanation: "The GGUF structure is internally inconsistent (truncated record, bad tensor name, shape, type, or offset)."
+    remediation: "Discard the file and re-acquire it from the publisher; a structurally inconsistent file is never repaired in place."
+    kb: OKK-KB-0013
+    http: 422
+    runbook: docs/runbooks/model-gguf-rejected.md
+    requirement: "RT-MOD-*, SEC-006 (design §3.2)"
+
+  - code: OKK-MDL-GGUF-TOO-LARGE
+    severity: error
+    component: MDL
+    explanation: "The GGUF declares counts, offsets, or sizes beyond the ceiling okaki will allocate or address for."
+    remediation: "Use a smaller quantisation of the same model, or raise the documented ceiling deliberately; do not bypass the bound at runtime."
+    kb: OKK-KB-0014
+    http: 422
+    runbook: docs/runbooks/model-gguf-rejected.md
+    requirement: "RT-MOD-*, SEC-006 (design §3.2)"
