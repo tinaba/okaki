@@ -131,7 +131,9 @@ bytes valid_two_tensor_fixture() {
     f.tensor("blk.0.weight", {4096, 4096}, /*type=*/1, /*offset=*/0);
     f.tensor("output.weight", {1024, 4096}, /*type=*/1, /*offset=*/8192);
     f.pad_to(32);
-    for (std::size_t i = 0; i < 64 * 1024; ++i) {
+    // 64-bit factors: an `int` product compared against std::size_t would be
+    // an implicit widening (bugprone-implicit-widening-of-multiplication-result).
+    for (std::size_t i = 0; i < 64ull * 1024ull; ++i) {
         f.u8(static_cast<std::uint8_t>(i & 0xFFu));
     }
     return f.buffer();
