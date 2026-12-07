@@ -17,6 +17,16 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Superseded-run control. Without a group, every force-push leaves the previous
+# run executing to completion, so a single review cycle can pay for the whole
+# engine matrix (vcpkg gRPC builds, clang-tidy) more than once. One run per pull
+# request: pushing again cancels the run it replaces. Pushes to main and manual
+# dispatches never cancel — they are queued behind each other, because evidence
+# already in flight on main must not be thrown away.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

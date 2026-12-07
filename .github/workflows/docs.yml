@@ -15,6 +15,13 @@ on:
       - main
   workflow_dispatch:
 
+# Superseded-run control, mirroring ci.yml: one run per pull request, so a
+# force-push cancels the run it replaces. Pushes to main and manual dispatches
+# are queued rather than cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
