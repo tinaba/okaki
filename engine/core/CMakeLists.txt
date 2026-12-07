@@ -1,6 +1,7 @@
 add_library(okaki_core STATIC
   src/version.cpp
-  src/handshake_policy.cpp)
+  src/handshake_policy.cpp
+  src/gguf_reader.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
 target_compile_features(okaki_core PUBLIC cxx_std_20)
@@ -12,6 +13,10 @@ add_test(NAME version_test COMMAND version_test)
 add_executable(handshake_policy_test tests/handshake_policy_test.cpp)
 target_link_libraries(handshake_policy_test PRIVATE okaki_core)
 add_test(NAME handshake_policy_test COMMAND handshake_policy_test)
+
+add_executable(gguf_reader_test tests/gguf_reader_test.cpp)
+target_link_libraries(gguf_reader_test PRIVATE okaki_core)
+add_test(NAME gguf_reader_test COMMAND gguf_reader_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
