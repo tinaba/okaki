@@ -1,0 +1,307 @@
+# Chat-template subset specification (design §7.3, review finding TF-02).
+#
+# Normative, versioned definition of the Jinja subset that the runtime core
+# renders chat templates with. This file is data, not code: the registration
+# capability check (development plan PR-026c) parses every model's
+# `chat_template` against it and rejects anything outside the subset with a
+# specific error. Nothing outside the subset is ever approximated at run time.
+#
+# Requirement anchors: RT-MOD-006 (atomic registration covers chat templates),
+# RT-MOD-011 (the manifest records the chat-template identity), RT-MOD-007
+# (no remote model code execution), RT-QI-003 (the chat template is preserved
+# exactly under every runtime profile).
+#
+# Reference record: docs/references/jinja-spec.md. This is okaki's own
+# specification written against the public Jinja grammar; no template-engine
+# code, identifier list, or document text is reused (REF-002, REF-003).
+#
+# Every construct id below is a conformance-vector key: PR-026b ships one vector
+# per supported id, and the vector suite must not exercise an id that is absent
+# from this file.
+schema_version: "0.1"
+subset_version: "1.0.0"
+status: specification        # specification | implemented (set by PR-026b)
+
+# Fail-closed policy. The validator rejects `lossy_approximation_allowed: true`
+# outright, so the specification can never be narrowed silently into an
+# approximation mode (TF-02, requirements §1 fail-closed policy).
+fail_closed:
+  lossy_approximation_allowed: false
+  on_unsupported_construct: reject_at_registration
+  on_unknown_filter: reject_at_registration
+  on_unknown_context_variable: reject_at_registration
+  on_missing_mapping_key: render_error      # never an empty-string substitution
+  on_type_mismatch: render_error
+  on_limit_exceeded: reject_at_registration
+  error_code: OKK-TPL-UNSUPPORTED           # registered with PR-026c (schema/errors.yaml)
+
+supported:
+  statements:
+    - id: expression_tag
+      syntax: "{{ expression }}"
+      semantics: emits the scalar rendering of one expression; no other content may appear inside the tag
+    - id: if_statement
+      syntax: "{% if expr %} ... {% elif expr %} ... {% else %} ... {% endif %}"
+      semantics: selects one branch; every branch condition must be boolean
+    - id: for_statement
+      syntax: "{% for name in iterable %} ... {% endfor %}"
+      semantics: iterates a list or a string and binds exactly one loop variable per iteration
+    - id: comment
+      syntax: "{# comment #}"
+      semantics: emits nothing; nested comment markers are not recognised
+
+  expressions:
+    - id: name
+      syntax: identifier
+      semantics: resolves against the declared context variables only; any other name is unsupported
+    - id: subscript
+      syntax: value[key]
+      semantics: indexes a list or looks up a mapping key; a missing key is a render error
+    - id: attribute
+      syntax: value.name
+      semantics: equivalent to subscript with a literal key; unknown key is a render error, not empty
+    - id: literal
+      syntax: string | integer | float | true | false | null
+      semantics: constant value embedded in the template
+    - id: list_literal
+      syntax: "[a, b, ...]"
+      semantics: fixed list built at render time
+    - id: dict_literal
+      syntax: "{k: v, ...}"
+      semantics: fixed mapping built at render time; keys must be literal strings
+    - id: comparison
+      syntax: a == b | a != b | a < b | a <= b | a > b | a >= b
+      semantics: compares like operands only; mixed operand types are a render error
+    - id: boolean
+      syntax: a and b | a or b | not a
+      semantics: short-circuiting boolean operators over boolean operands
+    - id: membership
+      syntax: a in b | a not in b
+      semantics: list membership or string containment; result must be boolean
+    - id: conditional
+      syntax: a if condition else b
+      semantics: evaluates the condition first, then exactly one operand
+    - id: concatenation
+      syntax: a + b
+      semantics: string or list concatenation only; numeric arithmetic is unsupported
+    - id: grouping
+      syntax: "( expression )"
+      semantics: parenthesised subexpression
+
+  filters:
+    - id: trim
+      signature: value | trim
+      semantics: strips leading and trailing ASCII whitespace from a string
+      rejection: non-string input
+    - id: length
+      signature: value | length
+      semantics: element count of a list or string
+      rejection: mappings and scalars
+    - id: first
+      signature: value | first
+      semantics: first element of a list or string
+      rejection: empty input, non-sequence input
+    - id: last
+      signature: value | last
+      semantics: last element of a list or string
+      rejection: empty input, non-sequence input
+    - id: join
+      signature: value | join(separator)
+      semantics: concatenates a list of strings with the separator
+      rejection: non-sequence input, non-string element
+    - id: lower
+      signature: value | lower
+      semantics: ASCII lower-case mapping
+      rejection: non-string input
+    - id: upper
+      signature: value | upper
+      semantics: ASCII upper-case mapping
+      rejection: non-string input
+    - id: replace
+      signature: value | replace(old, new)
+      semantics: replaces every non-overlapping occurrence of `old` with `new`
+      rejection: non-string input, non-string argument
+    - id: int
+      signature: value | int
+      semantics: decimal integer parse of a string, or identity for an integer
+      rejection: non-integer input, malformed decimal string
+    - id: float
+      signature: value | float
+      semantics: decimal float parse of a string, or identity for a float
+      rejection: non-numeric input, malformed decimal string
+    - id: tojson
+      signature: value | tojson
+      semantics: >-
+        serialises the value to JSON: UTF-8, keys in the order given by the
+        template, strings escaped for quote, backslash, and control characters,
+        every non-ASCII code point escaped as \uXXXX, no insignificant
+        whitespace, forward slash not escaped
+      rejection: a value the subset cannot represent
+      verification: byte output must be pinned by PR-026b conformance vectors before this filter is certified
+
+  context_variables:
+    - id: messages
+      type: list
+      semantics: ordered conversation turns; each element is a mapping read by key
+    - id: tools
+      type: list
+      semantics: tool definitions supplied with the request, when the API profile provides them
+    - id: add_generation_prompt
+      type: boolean
+      semantics: whether the template emits the assistant-turn prefix
+    - id: bos_token
+      type: string
+      semantics: beginning-of-sequence marker carried in the GGUF template metadata
+    - id: eos_token
+      type: string
+      semantics: end-of-sequence marker carried in the GGUF template metadata
+    - id: unk_token
+      type: string
+      semantics: unknown-token marker carried in the GGUF template metadata
+
+  whitespace_control:
+    enabled: true
+    rule: >-
+      a hyphen immediately after an opening delimiter ({{-, {%- or {#-) strips
+      every whitespace character immediately preceding the tag in the emitted
+      output, and a hyphen immediately before a closing delimiter (-}}, -%} or
+      -#}) strips every whitespace character immediately following it
+
+# Renderer ceilings. The subset is bounded by construction (design §7.3):
+# non-recursive evaluation, fixed ceilings, template data only. The values below
+# are engineering starting points, not measured results, and PR-026b must
+# replace them with measured ceilings before any certification claim.
+limits:
+  provisional: true
+  max_depth: 16
+  max_statements: 4096
+  max_nodes: 16384
+  max_output_bytes: 1048576
+
+unsupported:
+  # Structural rule: anything outside the supported lists is unsupported, so the
+  # entries below are the constructs that matter for chat templates and that a
+  # template author would plausibly reach for.
+  statements:
+    - id: macro
+      syntax: "{% macro name(...) %}"
+      reason: user-defined functions make evaluation recursive and the rendered output unbounded
+    - id: call
+      syntax: "{% call %}"
+      reason: depends on macro blocks
+    - id: include
+      syntax: "{% include %}"
+      reason: template files are data of the model file; loading a second document is out of scope
+    - id: import_statement
+      syntax: "{% import %}"
+      reason: same as include, plus it introduces user-defined names
+    - id: from_import
+      syntax: "{% from ... import ... %}"
+      reason: same as include
+    - id: extends
+      syntax: "{% extends %}"
+      reason: template inheritance is out of scope for a single-file GGUF template
+    - id: block
+      syntax: "{% block name %}"
+      reason: template inheritance is out of scope
+    - id: set_statement
+      syntax: "{% set name = ... %}"
+      reason: assignment introduces mutable state; the subset has no assignment semantics
+    - id: set_block
+      syntax: "{% set name %} ... {% endset %}"
+      reason: assignment introduces mutable state
+    - id: filter_block
+      syntax: "{% filter name %} ... {% endfilter %}"
+      reason: block filters are a second application path for the same allowlist
+    - id: with_statement
+      syntax: "{% with ... %}"
+      reason: introduces a scoped binding context
+    - id: raw
+      syntax: "{% raw %}"
+      reason: suppresses parsing and would defeat the registration check
+    - id: autoescape
+      syntax: "{% autoescape %}"
+      reason: escaping context is fixed by this specification, not by the template
+    - id: namespace
+      syntax: "{% namespace %}"
+      reason: mutable cross-iteration state
+    - id: do
+      syntax: "{% do ... %}"
+      reason: statement-form side effect with no bounded effect
+    - id: break_continue
+      syntax: "{% break %} / {% continue %}"
+      reason: loop control that makes the emitted length data-dependent
+    - id: for_recursive
+      syntax: "{% for ... recursive %}"
+      reason: recursion; the subset is non-recursive by design
+    - id: loop_variable
+      syntax: "loop.index, loop.first, loop.last, ..."
+      reason: loop position is not exposed; templates join explicitly instead
+      note: listed under statements because it is only reachable inside a for block
+
+  expressions:
+    - id: method_call
+      syntax: value.method(...)
+      reason: arbitrary calls are the trust_remote_code surface (RT-MOD-007); filters are the only transformation path
+    - id: numeric_arithmetic
+      syntax: a - b | a * b | a / b | a % b
+      reason: numeric arithmetic is not part of chat rendering; `+` remains string and list concatenation
+    - id: chained_comparison
+      syntax: a < b < c
+      reason: chained comparison has no single-branch evaluation rule in this subset
+    - id: slicing
+      syntax: value[start:end:step]
+      reason: index arithmetic is an unbounded surface; templates express selection with for loops
+    - id: dict_spread
+      syntax: "{**value}"
+      reason: key merging makes the output structure data-dependent
+    - id: star_args
+      syntax: "*value | **value"
+      reason: variable arity is not representable in the subset grammar
+    - id: walrus
+      syntax: name := value
+      reason: assignment inside an expression
+    - id: tuple_unpack
+      syntax: "{% for a, b in value %}"
+      reason: multi-target binding is not supported by the single loop variable rule
+    - id: lambda
+      syntax: value | select("...")
+      reason: inline functions are the same surface as method calls
+
+  filters:
+    - id: sort
+      syntax: value | sort
+      reason: ordering must be byte-identical to the model's expectation; no ordering contract is defined here
+    - id: map_filter
+      syntax: value | map(...) | select(...) | reject(...) | selectattr(...) | rejectattr(...) | groupby(...)
+      reason: higher-order filters apply a second template or filter chain and break the single-pass evaluation rule
+    - id: dict_helpers
+      syntax: value | items | keys | dictsort | xmlattr
+      reason: mapping shape must be explicit in the template
+    - id: formatting_helpers
+      syntax: value | format | indent | center | title | capitalize | truncate | wordwrap | striptags | filesizeformat | pprint | urlencode | urlize
+      reason: outside the rendering needs of chat templates; adding one is a minor version bump
+    - id: numeric_helpers
+      syntax: value | sum | round | abs | min | max | random | batch | slice | unique | reverse | count | d
+      reason: numeric and set operations are out of scope
+    - id: safety_helpers
+      syntax: value | safe | escape | e
+      reason: escaping is fixed by this specification and cannot be overridden by the template
+
+  context_variables:
+    - id: undeclared_names
+      type: any
+      reason: a name outside supported.context_variables never resolves; the registration check rejects the template instead of binding an empty value
+    - id: builtin_globals
+      type: any
+      reason: engine-side builtins such as range, dict, lipsum, cycler, joiner, self, or debugger are not part of the template context (RT-MOD-007)
+    - id: runtime_introspection
+      type: any
+      reason: environment, configuration, or caller identity is not reachable from the rendered document
+
+# Gap handling (risk R-3): the certified model set is pinned by okaki
+# (requirements §13 certification profile), so PR-026c seeds the template-support
+# matrix with every certified model family and reports uncovered constructs as an
+# explicit not-supported state before load. Widening this subset is a minor
+# version bump of `subset_version` with new conformance vectors in the same PR;
+# the digest recorded in the certification profile changes with it (design §7.3).
