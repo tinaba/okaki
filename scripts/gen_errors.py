@@ -93,9 +93,14 @@ def rustfmt(text: str) -> str:
     import subprocess
     import shutil
     rustfmt_bin = shutil.which("rustfmt") or str(Path.home() / ".cargo" / "bin" / "rustfmt")
+    # encoding= is not optional here. text=True alone would take
+    # locale.getpreferredencoding(False), which is cp932 on a Japanese Windows
+    # console; rustfmt reads stdin as UTF-8 and then fails on the bytes we sent,
+    # reporting a codegen defect that is really a locale one. Every file path in
+    # this script already pins UTF-8; the subprocess must too.
     proc = subprocess.run(
         [rustfmt_bin, "--edition", "2021"],
-        input=text, text=True, capture_output=True,
+        input=text, text=True, capture_output=True, encoding="utf-8",
     )
     if proc.returncode != 0:
         sys.exit(f"rustfmt failed on generated codes.rs: {proc.stderr}")

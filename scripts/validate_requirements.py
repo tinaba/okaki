@@ -80,8 +80,13 @@ def parse_tables(lines):
 
 def git_revision():
     try:
+        # Pinned for the same reason as scripts/gen_errors.py: text=True alone
+        # would decode through the console locale. This output is ASCII-only
+        # today, so it is not a demonstrated defect, but the pattern is the one
+        # that broke the codegen gate on a non-UTF-8 Windows locale.
         return subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True
+            ["git", "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
         ).strip()
     except Exception:
         return "unknown"
