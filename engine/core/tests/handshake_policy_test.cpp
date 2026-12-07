@@ -1,10 +1,10 @@
 // Handshake boundary policy tests (PR-016, PB-09): every rejection must name
 // OKK-CPV-0001 and every accepted handshake must echo the protocol constants.
-#ifndef NDEBUG
-#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
-#endif
-#include <cassert>
 #include <string>
+
+// Supplies a live <cassert>: it undefines NDEBUG before including it, which a
+// per-test `#undef` cannot do reliably (see #122).
+#include "okaki/testing/assert_liveness.h"
 
 #include "okaki/handshake_policy.h"
 
@@ -14,6 +14,9 @@ using okaki::core::kProtoMinor;
 using okaki::core::kRequiredCapabilities;
 
 int main() {
+    if (const int liveness = okaki::testing::guard_assertions_are_live(); liveness != 0) {
+        return liveness;
+    }
     // Nominal handshake: matching major/minor and the required bit.
     auto ok = evaluate_handshake(kProtoMajor, kProtoMinor, kRequiredCapabilities);
     assert(ok.accepted);

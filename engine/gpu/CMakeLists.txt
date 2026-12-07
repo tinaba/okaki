@@ -6,5 +6,5 @@ if(UNIX)
 endif()
 
 add_executable(nvml_probe_test tests/nvml_probe_test.cpp)
-target_link_libraries(nvml_probe_test PRIVATE okaki_gpu)
+target_link_libraries(nvml_probe_test PRIVATE okaki_gpu okaki_test_support)
 add_test(NAME nvml_probe_test COMMAND nvml_probe_test)

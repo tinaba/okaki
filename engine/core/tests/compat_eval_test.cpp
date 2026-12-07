@@ -1,13 +1,13 @@
 // Compatibility evaluator tests (PR-018, RT-COMP-001/002, M2 exit): the
 // driver-spoofing fault corpus reproduces AC-002 fail-closed behavior
 // without a GPU (pure matrix evaluation on injected detections).
-#ifndef NDEBUG
-#undef NDEBUG  // test asserts must fire in Release (CI uses Release-only ports)
-#endif
-#include <cassert>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+
+// Supplies a live <cassert>: it undefines NDEBUG before including it, which a
+// per-test `#undef` cannot do reliably (see #122).
+#include "okaki/testing/assert_liveness.h"
 
 #include "okaki/compat_eval.h"
 
@@ -187,6 +187,9 @@ int run() {
 }
 
 int main() {
+    if (const int liveness = okaki::testing::guard_assertions_are_live(); liveness != 0) {
+        return liveness;
+    }
     // Test main never lets exceptions escape (bugprone-exception-escape); a
     // malformed fixture is a hard failure with the message surfaced.
     try {

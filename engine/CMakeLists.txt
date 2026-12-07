@@ -36,6 +36,7 @@ endif()
 add_subdirectory(proto)
 
 enable_testing()
+add_subdirectory(testing)
 add_subdirectory(core)
 
 if(OKAKI_BACKEND_CUDA)
