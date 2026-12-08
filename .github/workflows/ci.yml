@@ -17,14 +17,22 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Superseded-run control. Without a group, every force-push leaves the previous
-# run executing to completion, so a single review cycle can pay for the whole
-# engine matrix (vcpkg gRPC builds, clang-tidy) more than once. One run per pull
-# request: pushing again cancels the run it replaces. Pushes to main and manual
-# dispatches never cancel — they are queued behind each other, because evidence
-# already in flight on main must not be thrown away.
+# Superseded-run control, scoped to pull requests. Without a group, every
+# force-push leaves the previous run executing to completion, so a single review
+# cycle can pay for the whole engine matrix (vcpkg gRPC builds, clang-tidy) more
+# than once. One run per pull request: pushing again cancels the run it replaces.
+#
+# Events other than pull_request fall back to `github.run_id`, which is unique
+# per run, so they never share a group and are never cancelled or queued behind
+# each other. That is deliberate: `cancel-in-progress: false` still cancels an
+# already-*pending* run when a third one arrives (GitHub keeps at most one pending
+# run per group under the default `queue: single`). Grouping pushes to main by
+# ref would therefore let merge C drop pending merge B, and C's changed-area
+# filter diffs `before..after` against main's tip — B's changes are already in
+# that base, so the gates B needed would silently never run. Evidence in flight
+# on main must not be dropped, and no run may go unchecked.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
