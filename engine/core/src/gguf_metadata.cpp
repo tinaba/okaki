@@ -154,12 +154,17 @@ bool is_plain_identifier(std::string_view name) noexcept {
     return true;
 }
 
-// Reads an array field's element count. The array value carries no element type
-// of its own, so it is checked on the elements; an empty array has nothing to
-// check and reports its zero count.
+// Reads an array field's element count. An array carries two descriptions of its
+// contents that can disagree — the element type the file declared for it, and
+// the elements the reader actually parsed — so both are checked. The declaration
+// is what decides an empty array: an array of the wrong declared type is a wrong
+// type even when it holds nothing.
 FieldPresence take_array_count(const GgufValue& value, GgufValueType element_type,
                                std::uint64_t& out) noexcept {
     if (value.type != GgufValueType::kArray) {
+        return FieldPresence::kUnexpectedType;
+    }
+    if (value.element_type != element_type) {
         return FieldPresence::kUnexpectedType;
     }
     for (const GgufValue& element : value.elements) {

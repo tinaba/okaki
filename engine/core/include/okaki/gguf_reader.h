@@ -205,6 +205,12 @@ struct GgufValue {
     std::uint64_t integer = 0;
     std::string_view text;
     std::span<const GgufValue> elements;
+    // Only meaningful for `type == kArray`: the element type the file declared
+    // for that array. It is recorded even when the array holds no elements,
+    // because the declaration is the file's own statement about its contents and
+    // a consumer expecting a particular element type must not read a wrongly
+    // typed empty array as a valid one.
+    GgufValueType element_type = GgufValueType::kUint8;
 
     float as_float32() const noexcept {
         const std::uint32_t bits = static_cast<std::uint32_t>(integer & 0xFFFF'FFFFull);

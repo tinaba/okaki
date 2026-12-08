@@ -251,6 +251,9 @@ GgufStatus parse_value_of_type(BoundedCursor& cursor, GgufValueType type,
                 return GgufStatus::kInvalidValueType;
             }
             const auto element_type = static_cast<GgufValueType>(raw_element_type);
+            // Kept before the elements are read, so the declaration survives an
+            // array that turned out to be empty.
+            out.element_type = element_type;
             std::uint64_t count = 0;
             if (const GgufStatus status = cursor.read(count); status != GgufStatus::kOk) {
                 return status;

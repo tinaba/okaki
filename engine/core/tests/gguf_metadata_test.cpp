@@ -441,6 +441,19 @@ int main() {
         assert(out.summary.merge_count == 0);
     }
 
+    // --- an empty array still declares the right element type -------------
+    {
+        Fixture f;
+        write_header(f, /*kvs=*/1);
+        // Zero elements, but the declaration says the array holds uint32. The
+        // wrong type is reported rather than read as an empty vocabulary.
+        put_uint32_array(f, "tokenizer.ggml.tokens", {});
+        const Extracted out = extract(f);
+        assert(out.status == GgufStatus::kOk);
+        assert(out.summary.vocabulary_size_presence == FieldPresence::kUnexpectedType);
+        assert(out.summary.vocabulary_size == 0);
+    }
+
     // --- the chat template is carried byte for byte -----------------------
     {
         const std::string_view template_text =
