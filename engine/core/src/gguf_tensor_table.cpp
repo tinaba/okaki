@@ -16,6 +16,35 @@ namespace {
 constexpr std::uint64_t kMaxElementCount =
     static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
 
+// Tensor type codes that sit under `kMaxGgufTensorType` but that upstream has
+// removed or left unassigned, so a file declaring one is not a file okaki can
+// load (OD-8 in docs/design.md §16, option B-removed-only). The list is
+// transcribed from the observation record in docs/references/gguf-spec.md,
+// which is the review gate for it: okaki copies no code numbers from the
+// reference, and OD-8's refresh rule re-derives this list by review, never by
+// test.
+constexpr std::uint32_t kRemovedGgufTensorTypes[] = {
+    4,   // Q4_2 — support removed
+    5,   // Q4_3 — support removed
+    31,  // Q4_0_4_4 — support removed from GGUF files
+    32,  // Q4_0_4_8 — unassigned in the reference
+    33,  // Q4_0_8_8 — unassigned in the reference
+    36,  // IQ4_NL_4_4 — unassigned in the reference
+    37,  // IQ4_NL_4_8 — unassigned in the reference
+    38,  // IQ4_NL_8_8 — unassigned in the reference
+};
+
+// True when `type` is one of the removed codes. Eight entries, so a linear scan
+// is cheaper than any hashed form and allocates nothing.
+constexpr bool is_removed_gguf_tensor_type(std::uint32_t type) noexcept {
+    for (const std::uint32_t removed : kRemovedGgufTensorTypes) {
+        if (removed == type) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Validates one tensor name: bounded length, and no embedded NUL so the name
 // survives unchanged when a consumer needs a NUL-terminated form.
 GgufStatus validate_tensor_name(std::string_view name) {
@@ -123,7 +152,11 @@ GgufStatus parse_tensor_table(BoundedCursor& cursor, std::uint64_t declared_tens
         if (const GgufStatus status = cursor.read(type); status != GgufStatus::kOk) {
             return status;
         }
-        if (type > kMaxGgufTensorType) {
+        // Both halves of the check are needed: the ceiling refuses codes the
+        // reference does not define at all, the removal list refuses codes it
+        // has since withdrawn. OD-8 wants the second to surface as
+        // OKK-MDL-GGUF-MALFORMED, which kInvalidTensorType already maps to.
+        if (type > kMaxGgufTensorType || is_removed_gguf_tensor_type(type)) {
             return GgufStatus::kInvalidTensorType;
         }
         info.type = type;
