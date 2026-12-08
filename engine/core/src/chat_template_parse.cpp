@@ -600,7 +600,12 @@ private:
                     if (peek() == ')') {
                         break;  // one trailing comma
                     }
-                    if (count >= arity->arguments) {
+                    // The array bound belongs in the guard, not only the registry
+                    // arity behind the pointer: a registry entry that ever asks for
+                    // more arguments than `arguments[]` has slots is refused here
+                    // instead of storing past the end. Today every entry is <= 2,
+                    // so this clause never decides on its own.
+                    if (count >= arity->arguments || count >= kMaxFilterArguments) {
                         status_ = TemplateStatus::kUnsupportedFilter;
                         return kNoTemplateExpr;
                     }
