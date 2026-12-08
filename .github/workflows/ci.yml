@@ -8,11 +8,25 @@
 # `changes` job runs everything on workflow_dispatch or when the diff base
 # is unresolvable (e.g. force-push), so full coverage remains available and
 # fails safe.
+#
+# Build-heavy jobs (engine, engine-linux, clang-tidy) are additionally gated by
+# the `review-gate` job (scripts/ci_review_gate.sh): when an AI reviewer
+# (Devin/Copilot) is on the PR, heavy CI is deferred until every AI reviewer has
+# reviewed the head SHA and no AI-started review thread is unresolved, so a 2h+
+# engine build is not re-run on every push while review findings are still open.
+# Fast gates (rust, deny, codegen) always run immediately. The gate fails OPEN on
+# any error (heavy CI runs) and never gates non-PR events (push to main,
+# workflow_dispatch). See .github/skills/pr-workflow/SKILL.md.
 
 name: CI
 
 on:
   pull_request:
+  # Re-evaluate the review gate when a reviewer submits a review: an AI reviewer
+  # clearing its findings (or reviewing the new head) is what un-defers heavy CI,
+  # and there is no native "review thread resolved" event to hook instead.
+  pull_request_review:
+    types: [submitted]
   push:
     branches: [main]
   workflow_dispatch:
@@ -33,7 +47,7 @@ on:
 # on main must not be dropped, and no run may go unchecked.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' }}
 
 permissions:
   contents: read
@@ -71,6 +85,31 @@ jobs:
             printf '%s\n' "$diff_files" | bash scripts/ci_paths.sh ci
           fi
 
+  review-gate:
+    name: Review gate (AI reviewer clearance)
+    # Defers the build-heavy jobs (engine / engine-linux / clang-tidy) until an
+    # AI reviewer's findings are cleared. Runs on every event; for non-PR events
+    # it opens the gate (heavy=true) so pushes to main and dispatch are unaffected.
+    # Fails OPEN (heavy=true) on any error so a gate bug cannot silently hide coverage.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT_NAME: ${{ github.event_name }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      heavy: ${{ steps.gate.outputs.heavy }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Evaluate AI review gate
+        id: gate
+        run: bash scripts/ci_review_gate.sh
+
   rust:
     name: Rust fmt / clippy / test
     needs: changes
@@ -96,8 +135,8 @@ jobs:
 
   engine:
     name: Engine build + tests (CUDA seam ON)
-    needs: changes
-    if: needs.changes.outputs.engine == 'true'
+    needs: [changes, review-gate]
+    if: needs.changes.outputs.engine == 'true' && needs.review-gate.outputs.heavy == 'true'
     runs-on: windows-latest
     env:
       VCPKG_TARGET_TRIPLET: x64-windows-ci
@@ -143,8 +182,8 @@ jobs:
 
   engine-linux:
     name: Engine build + tests (Linux)
-    needs: changes
-    if: needs.changes.outputs.engine == 'true'
+    needs: [changes, review-gate]
+    if: needs.changes.outputs.engine == 'true' && needs.review-gate.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -159,8 +198,8 @@ jobs:
 
   clang-tidy:
     name: Engine clang-tidy gate
-    needs: [changes, engine-linux]
-    if: needs.changes.outputs.engine == 'true'
+    needs: [changes, engine-linux, review-gate]
+    if: needs.changes.outputs.engine == 'true' && needs.review-gate.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

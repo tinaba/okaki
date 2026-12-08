@@ -60,6 +60,53 @@ Also verify that every new section/decision identifier referenced in prose (e.g.
   ```
 - `docs.yml` gates: *Requirements lint and export*, *Analyze (python)/CodeQL*, *Requirement traceability policy (DOC-002)*. A `pending` check is a wait, not a failure; `gh pr checks` exits non-zero while anything is pending.
 
+## CI review gate (heavy-job deferral)
+
+`ci.yml` has a `review-gate` job (`scripts/ci_review_gate.sh`) that defers the
+**build-heavy** jobs — `engine`, `engine-linux`, `clang-tidy` (each 1–2h+) — until
+AI-reviewer feedback is cleared. Fast gates (`rust`, `deny`, `codegen-drift`, docs)
+always run immediately on every event.
+
+**Why:** Devin re-reviews on every push. Without gating, a 2h+ engine build re-runs on
+every push while review comments are still being worked. The gate runs heavy CI once,
+after the AI reviewer is done commenting on the current head and those comments are resolved.
+
+**How it decides (PR events only):**
+- **No AI reviewer** on the PR (neither requested nor has reviewed; the list is
+  `CI_AI_REVIEWERS`, default `devin-ai-integration,Copilot`, plus any `*[bot]` login)
+  → gate **opens** (`heavy=true`), preserving today's behaviour.
+- **An AI reviewer is present** → heavy jobs run only when **both** hold:
+  - **(a)** every AI reviewer has a review on the PR **head SHA** (their comments are
+    "done" for the current code), and
+  - **(b)** there are **zero unresolved review threads started by an AI reviewer**
+    (human-started threads never block).
+- Otherwise heavy jobs are **skipped** (not failed): `awaiting-head-review` or
+  `unresolved-ai-threads`. The `review-gate` job's step summary prints the verdict + reason.
+
+**Fail-open by design:** any script/API error, missing `gh`, or unauthenticated state
+produces `heavy=true` plus a `::warning` — a gate bug must never silently hide real
+coverage. `workflow_dispatch` and pushes to `main` are never gated (`non-pr-event`).
+
+**Re-evaluation triggers:** `pull_request` (push) and `pull_request_review: [submitted]`.
+There is **no** native GitHub event for "review thread resolved", so after resolving an
+AI thread **without** pushing, the gate is not re-evaluated automatically — re-run the
+workflow (`workflow_dispatch`) or push a new commit (which also makes the AI re-review the
+new head). This is a documented, accepted limitation (native retrigger).
+
+**Interpreting skipped heavy jobs:** when the gate defers, `engine`/`engine-linux`/
+`clang-tidy` show **skipped** — a skip is *not* a failure and does not make the PR red.
+If you need heavy CI regardless of the gate, run `workflow_dispatch` (runs every job);
+that is the escape hatch.
+
+**Debug locally (dry run):**
+```bash
+EVENT_NAME=pull_request PR_NUMBER=<n> REPO=tinaba/okaki \
+  HEAD_SHA=$(gh api repos/tinaba/okaki/pulls/<n> --jq .head.sha) \
+  GH_TOKEN=$(gh auth token) bash scripts/ci_review_gate.sh
+```
+Reason codes: `non-pr-event`, `no-ai-reviewer`, `reviewed-clean`, `awaiting-head-review`,
+`unresolved-ai-threads`, `gate-error-failopen`.
+
 ## Merge and cleanup
 
 Per the owner's standing directive (2026-12-01, see project-manager skill),
