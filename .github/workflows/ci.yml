@@ -163,22 +163,37 @@ jobs:
       VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/vcpkg-triplets
     steps:
       - uses: actions/checkout@v4
+      - name: Compute vcpkg ABI fingerprint
+        # Toolchain fingerprint for the cache key (#150 review): after a
+        # runner-image compiler upgrade vcpkg replaces installed packages
+        # whose ABI no longer matches, but actions/cache skips saving after
+        # an exact key hit - without rotating the key on compiler changes the
+        # stale entry would be restored forever and every run would repeat
+        # the dependency rebuild.
+        shell: pwsh
+        run: |
+          $msvc = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
+          if (-not $msvc) { throw "vswhere not found; cannot compute the vcpkg ABI fingerprint" }
+          "VCPKG_ABI=$msvc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "vcpkg ABI fingerprint: $msvc"
       - name: Restore vcpkg cache
         # Warm vcpkg state for the manifest install (issue #148): without it
         # every run rebuilds grpc from source (~2 h). The key pins the vcpkg
-        # baseline plus the manifest/triplet contents; restore-keys match only
-        # the same baseline, so a bump never reuses packages built from
-        # different port versions. GitHub allows 10 GB of cache per repo: if
-        # the engine entries exceed it, narrow the cached paths (drop
-        # downloads/ first, keeping installed/, the warm-build critical part).
+        # baseline, the toolchain fingerprint, and the manifest/triplet
+        # contents; restore-keys match only the same baseline and fingerprint,
+        # so neither a baseline bump nor a compiler upgrade ever reuses
+        # packages built from different port versions or ABIs. GitHub allows
+        # 10 GB of cache per repo: if the engine entries exceed it, narrow the
+        # cached paths (drop downloads/ first, keeping installed/, the
+        # warm-build critical part).
         uses: actions/cache@v4
         with:
           path: |
             D:\vcpkg\downloads
             D:\vcpkg\installed
-          key: vcpkg-win-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
+          key: vcpkg-win-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
           restore-keys: |
-            vcpkg-win-${{ env.VCPKG_BASELINE }}-
+            vcpkg-win-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-
       - name: "Install pinned vcpkg on D drive"
         shell: pwsh
         run: |
@@ -228,6 +243,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Compute vcpkg ABI fingerprint
+        # Same toolchain fingerprint as the Windows engine job (#150 review):
+        # the gcc version rotates the cache key when the runner image's
+        # compiler changes, so a stale-ABI entry can never keep hitting.
+        run: |
+          gcc_ver="$(gcc -dumpfullversion)"
+          [ -n "$gcc_ver" ] || { echo "gcc not found; cannot compute the vcpkg ABI fingerprint" >&2; exit 1; }
+          echo "VCPKG_ABI=$gcc_ver" >> "$GITHUB_ENV"
+          echo "vcpkg ABI fingerprint: $gcc_ver"
       - name: Restore vcpkg cache
         # Same scheme as the Windows engine job (issue #148); the OS prefix
         # keeps the trees separate. See that job for the cache-budget note.
@@ -236,9 +260,9 @@ jobs:
           path: |
             /home/runner/vcpkg/downloads
             /home/runner/vcpkg/installed
-          key: vcpkg-linux-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
+          key: vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
           restore-keys: |
-            vcpkg-linux-${{ env.VCPKG_BASELINE }}-
+            vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-
       - name: Build and test
         # Same vcpkg manifest toolchain as the certified Windows engine build
         # (design §14.1); apt protobuf ships no CMake package config. The
@@ -267,6 +291,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Compute vcpkg ABI fingerprint
+        # Must equal engine-linux's fingerprint exactly: both jobs share one
+        # cache entry (#150 review).
+        run: |
+          gcc_ver="$(gcc -dumpfullversion)"
+          [ -n "$gcc_ver" ] || { echo "gcc not found; cannot compute the vcpkg ABI fingerprint" >&2; exit 1; }
+          echo "VCPKG_ABI=$gcc_ver" >> "$GITHUB_ENV"
+          echo "vcpkg ABI fingerprint: $gcc_ver"
       - name: Restore vcpkg cache
         # Shares the engine-linux entry (same key, same ref); this job needs
         # engine-linux, so the entry exists by now. An exact key hit is not
@@ -276,9 +308,9 @@ jobs:
           path: |
             /home/runner/vcpkg/downloads
             /home/runner/vcpkg/installed
-          key: vcpkg-linux-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
+          key: vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
           restore-keys: |
-            vcpkg-linux-${{ env.VCPKG_BASELINE }}-
+            vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-
       - name: Install pinned vcpkg
         # Same pinned baseline and cached install tree as engine-linux
         # (issue #148); the configure step must not rebuild dependencies.
