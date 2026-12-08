@@ -80,7 +80,7 @@ TEMPLATE_CATEGORIES = ("statements", "expressions", "filters", "context_variable
 TEMPLATE_FAIL_CLOSED_REQUIRED = [
     "lossy_approximation_allowed", "on_unsupported_construct",
     "on_unknown_filter", "on_unknown_context_variable", "on_missing_mapping_key",
-    "on_type_mismatch", "on_limit_exceeded", "error_code",
+    "on_type_mismatch", "on_limit_exceeded", "error_codes",
 ]
 TEMPLATE_LIMITS_REQUIRED = ["max_depth", "max_statements", "max_nodes", "max_output_bytes"]
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -248,9 +248,17 @@ def validate_template_spec(path: str, errors: list[str]) -> int:
             errors.append(
                 f"{path}: fail_closed.lossy_approximation_allowed must be false; a subset that "
                 f"approximates silently is the TF-02 defect this specification prevents")
-        code = policy.get("error_code")
-        if not isinstance(code, str) or not TPL_CODE_RE.match(code):
-            errors.append(f"{path}: fail_closed.error_code must be an OKK-TPL-* code literal")
+        # Every fail-closed reason names the code an operator sees, so no
+        # rejection path can ship without one (and none can share a code with a
+        # silently different meaning).
+        codes = policy.get("error_codes")
+        if not isinstance(codes, dict) or not codes:
+            errors.append(f"{path}: fail_closed.error_codes must be a non-empty mapping")
+        else:
+            for reason, code in codes.items():
+                if not isinstance(code, str) or not TPL_CODE_RE.match(code):
+                    errors.append(
+                        f"{path}: fail_closed.error_codes.{reason} must be an OKK-TPL-* code literal")
 
     seen: dict[str, set[str]] = {}
     count = 0

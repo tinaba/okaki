@@ -20,7 +20,7 @@
 # from this file.
 schema_version: "0.1"
 subset_version: "1.0.0"
-status: specification        # specification | implemented (set by PR-026b)
+status: specification        # specification | implemented (set when the renderer consumes this subset)
 
 # Fail-closed policy. The validator rejects `lossy_approximation_allowed: true`
 # outright, so the specification can never be narrowed silently into an
@@ -33,7 +33,16 @@ fail_closed:
   on_missing_mapping_key: render_error      # never an empty-string substitution
   on_type_mismatch: render_error
   on_limit_exceeded: reject_at_registration
-  error_code: OKK-TPL-UNSUPPORTED           # registered with PR-026c (schema/errors.yaml)
+  # One code per operator question, not per rejection site: can this model's
+  # template run here at all, is it too big for the parse ceiling, or is it
+  # broken? Registered in PR-026b (schema/errors.yaml, OKK-KB-0015..0017);
+  # the runbook is docs/runbooks/chat-template-rejected.md.
+  error_codes:
+    unsupported_construct: OKK-TPL-UNSUPPORTED
+    unknown_filter: OKK-TPL-UNSUPPORTED
+    unknown_name: OKK-TPL-UNSUPPORTED
+    malformed_template: OKK-TPL-MALFORMED
+    limit_exceeded: OKK-TPL-LIMIT
 
 supported:
   statements:
