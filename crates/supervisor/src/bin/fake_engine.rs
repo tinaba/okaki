@@ -2,6 +2,13 @@
 //! (bootstrap stdin lines, bound-port stdout line, gRPC surface, instance
 //! token check, SHUTDOWN). Behavior is selected with `OKAKI_FAKE_MODE`:
 //!   healthy (default) | compat | hang | crash_after:<ms>
+//!
+//! Readiness contract: `OKAKI_BOUND_PORT=` is printed only once the gRPC
+//! server is accepting connections, and `crash_after:<ms>` counts from the
+//! first accepted handshake. Both exist because the supervisor's `connect()`
+//! is a single attempt with no retry — announcing a port the engine cannot yet
+//! serve makes supervisor boot fail for reasons unrelated to the behaviour
+//! under test, which showed up as a load-dependent CI flake.
 #![allow(clippy::result_large_err)] // tonic Status size is upstream API shape
 
 use okaki_proto::engine::v1 as pb;
@@ -12,6 +19,36 @@ use std::time::Duration;
 use tonic::{Request, Response, Status};
 
 static HANG: AtomicBool = AtomicBool::new(false);
+/// Set on the first accepted handshake; `crash_after` arms from that point.
+static HANDSHAKED: AtomicBool = AtomicBool::new(false);
+
+/// Blocks until `port` accepts a connection, so the announced port is a real
+/// readiness signal. Bounded, so a server that never comes up fails loudly
+/// instead of hanging the supervisor's boot timeout.
+///
+/// Each probe is bounded well below the TCP retransmission timeout: a probe
+/// issued before the server task has bound would otherwise sit through a SYN
+/// retransmission (~500 ms measured on Windows) and delay every boot by that
+/// much. Short timeouts turn that into a tight poll.
+async fn wait_until_accepting(port: u16) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let probe = tokio::time::timeout(
+            Duration::from_millis(50),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await;
+        if let Ok(Ok(stream)) = probe {
+            // Probe connection only; the supervisor owns the real one.
+            drop(stream);
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("port {port} never accepted a connection"));
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
 
 fn state_for_mode(mode: &str) -> pb::EngineState {
     if mode == "compat" {
@@ -44,6 +81,20 @@ impl Lifecycle for Fake {
         req: Request<pb::HandshakeRequest>,
     ) -> Result<Response<pb::HandshakeResponse>, Status> {
         require_token(req.metadata())?;
+        // The supervisor reaching us is the hand-over point: arm `crash_after`
+        // here rather than at startup, so the engine only ever dies while the
+        // supervisor has it under supervision. Arming at startup let a fast
+        // exit win the race against server startup, and the supervisor then
+        // reported a start failure instead of the crash the test asked for.
+        if !HANDSHAKED.swap(true, Ordering::SeqCst) {
+            if let Some(ms) = mode().strip_prefix("crash_after:") {
+                let ms: u64 = ms.parse().unwrap_or(1000);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    std::process::exit(3);
+                });
+            }
+        }
         // Handshake never hangs: hang mode exercises the heartbeat
         // miss-deadline path after the engine reports RUNNING.
         let inner = req.into_inner();
@@ -148,19 +199,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if mode == "hang" {
         HANG.store(true, Ordering::Relaxed);
     }
-    if let Some(ms) = mode.strip_prefix("crash_after:") {
-        let ms: u64 = ms.parse().unwrap_or(1000);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(ms)).await;
-            std::process::exit(3);
-        });
-    }
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let port = addr.port();
-    // Release the port; tonic rebinds immediately (test-only race window).
+    // Release the port; tonic rebinds it. The wait below closes the window
+    // that gap would otherwise open between announcing and serving.
     drop(listener);
+
+    // Serve first, announce second: see the readiness contract in the header.
+    let server = tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(DiagnosticsServer::new(Fake))
+            .add_service(LifecycleServer::new(Fake))
+            .serve(addr)
+            .await
+    });
+    if let Err(e) = wait_until_accepting(port).await {
+        eprintln!("fake-engine: {e}");
+        std::process::exit(4);
+    }
+
     println!("OKAKI_BOUND_PORT={port}");
     use std::io::Write;
     std::io::stdout().flush()?;
@@ -177,10 +236,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    tonic::transport::Server::builder()
-        .add_service(DiagnosticsServer::new(Fake))
-        .add_service(LifecycleServer::new(Fake))
-        .serve(addr)
-        .await?;
+    server
+        .await
+        .map_err(|e| format!("fake-engine: server task failed: {e}"))??;
     Ok(())
 }

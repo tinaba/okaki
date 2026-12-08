@@ -63,12 +63,24 @@ async fn boots_engine_reaches_ready_and_stops_gracefully() {
     assert!(status.pid.is_some());
     assert!(status.port.is_some());
 
+    // Barrier: `stop()` sends SHUTDOWN and then joins the supervisor task, so
+    // every status write and audit event has completed by the time it returns.
+    // Asserting after the join is what makes the checks below deterministic;
+    // polling the status instead would race the supervisor's final writes.
     sup.stop().await;
     let final_status = sup.status().await;
     assert_eq!(final_status.phase, SupervisorPhase::Stopped);
     // Planned stop must not produce crash or quarantine events.
-    assert!(final_status.last_crash.is_none());
-    assert!(!sink.contains_code(okaki_errors::codes::OKK_ENG_CRASH));
+    assert!(
+        final_status.last_crash.is_none(),
+        "healthy stop recorded a crash: {:?}",
+        final_status.last_crash
+    );
+    assert!(
+        !sink.contains_code(okaki_errors::codes::OKK_ENG_CRASH),
+        "healthy stop recorded OKK-ENG-CRASH; events: {:?}",
+        sink.events()
+    );
     assert!(final_status.quarantine_reason.is_none());
 }
 
@@ -120,6 +132,12 @@ async fn crash_loop_is_quarantined_and_reset_clears_it() {
     let sink = RecordingSink::default();
     let sup = Supervisor::start(cfg, Arc::new(sink.clone())).await;
 
+    // Barrier: `AuditSink` records an event before it publishes the state that
+    // makes it observable, so observing Quarantined already implies the crash
+    // code reached the sink. Waiting on the state and asserting on the sink
+    // right after is ordered; the message below names what *was* recorded, so
+    // a future ordering break shows the unexpected code instead of a bare
+    // "assertion failed".
     let quarantined = wait_for(Duration::from_secs(20), || {
         sup.status_snapshot()
             .filter(|s| s.phase == SupervisorPhase::Quarantined)
@@ -127,7 +145,11 @@ async fn crash_loop_is_quarantined_and_reset_clears_it() {
     .await
     .expect("kill loop must be quarantined within budget");
     assert_eq!(quarantined.restart_count, 1);
-    assert!(sink.contains_code(okaki_errors::codes::OKK_ENG_CRASH));
+    assert!(
+        sink.contains_code(okaki_errors::codes::OKK_ENG_CRASH),
+        "quarantined without OKK-ENG-CRASH; recorded events: {:?}",
+        sink.events()
+    );
 
     // Operator reset clears quarantine; the budget makes it quarantine again,
     // with an incremented restart count proving the reset was processed.

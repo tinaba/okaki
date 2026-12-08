@@ -281,6 +281,10 @@ impl Supervisor {
                         CrashKind::Hang => codes::OKK_ENG_HANG,
                         CrashKind::Crash => codes::OKK_ENG_CRASH,
                     };
+                    // Audited before any status write: `AuditSink` guarantees
+                    // the event is recorded before the state that makes it
+                    // observable, so an observer of the crash/quarantine state
+                    // always sees the code below.
                     self.inner.sink.audit(code, &message);
                     let quarantined = ledger.register_crash(Instant::now());
                     self.set(|s| {
