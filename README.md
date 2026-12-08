@@ -64,6 +64,7 @@ CUDA/cuBLASLt/NVML, using GGUF models and loopback-only exposure.
 - `schema/` — compatibility, capability, and registry schemas
 - `docs/` — requirements, development plan, runbooks, and reference records
 - `scripts/` — validation and governance scripts
+- `tests/conformance/` — independent conformance vector suite and its runner (REF-008)
 
 ## Requirements and governance
 
