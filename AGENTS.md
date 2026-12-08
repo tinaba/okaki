@@ -31,7 +31,7 @@ Key invariants to respect when changing code:
 ### Repository layout
 
 - `apps/okakid/` — control-plane process; `apps/okakictl/` — admin CLI
-- `crates/` — shared Rust crates (`errors`, `api-types`, `config`, `proto`, `supervisor`)
+- `crates/` — shared Rust crates (`errors`, `api-types`, `config`, `paths`, `proto`, `supervisor`)
 - `engine/` — C++20 runtime under its own CMake/vcpkg toolchain (see `engine/README.md`)
 - `proto/` — gRPC/protobuf definitions + generated descriptor inventory
 - `schema/` — compatibility matrix, capability, and error-code registry (`schema/errors.yaml`)
