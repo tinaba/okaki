@@ -607,6 +607,19 @@ void test_strip_marker_trims_only_its_own_run() {
     assert(at(output, 1).text == " ");
     assert(at(output, 2).kind == TemplateStmtKind::kOutput);
     assert(output.expressions[at(output, 2).expression].text == "bos_token");
+
+    // A whitespace-only run that a strip marker empties is not a statement at
+    // all, so it spends no slot of the statement ceiling: these are exactly
+    // three statements, not three plus the run that was trimmed away.
+    const TemplateLimits tight{.statements = 3};
+    TemplateAst stripped;
+    assert(parse_chat_template("a {{ messages }}   {{- tools }}", tight, stripped) ==
+           TemplateStatus::kOk);
+    assert(stripped.statements.size() == 3u);
+    assert(stripped.statements[0].text == "a ");
+    assert(stripped.statements[1].kind == TemplateStmtKind::kOutput);
+    assert(stripped.statements[2].kind == TemplateStmtKind::kOutput);
+    assert(stripped.expressions[at(stripped, 2).expression].text == "tools");
 }
 
 // `a if b` is not a conditional: the spec's `conditional` has three operands, and
@@ -728,6 +741,15 @@ void test_postfix_whitespace_is_not_significant() {
     assert(attribute.kind == TemplateExprKind::kSubscript);
     assert(child(dotted, attribute, 1).kind == TemplateExprKind::kString);
     assert(child(dotted, attribute, 1).text == "content");
+
+    // Both operators spaced in the same expression.
+    TemplateAst combined;
+    assert(parse_chat_template("{{ messages [0] . content }}", TemplateLimits{}, combined) ==
+           TemplateStatus::kOk);
+    const TemplateExpr& spaced_attribute = combined.expressions[at(combined, 0).expression];
+    assert(spaced_attribute.kind == TemplateExprKind::kSubscript);
+    assert(child(combined, spaced_attribute, 1).kind == TemplateExprKind::kString);
+    assert(child(combined, spaced_attribute, 1).text == "content");
 
     assert(parse("{{ messages. }}") == TemplateStatus::kUnsupportedExpression);
     assert(parse("{{ messages . }}") == TemplateStatus::kUnsupportedExpression);
