@@ -93,6 +93,19 @@ AI thread **without** pushing, the gate is not re-evaluated automatically — re
 workflow (`workflow_dispatch`) or push a new commit (which also makes the AI re-review the
 new head). This is a documented, accepted limitation (native retrigger).
 
+**Known limitation — a review on an unchanged head restarts a heavy build:**
+`pull_request_review` runs share the PR's concurrency group, so *any* review
+submission — including a human `APPROVE` on the current head — cancels the PR's
+in-flight run and restarts it; a heavy engine build already running restarts from
+scratch. Accepted trade-off: review runs must cancel superseded push runs (that is
+the point of the group), and the alternatives are worse — grouping by head SHA
+does not separate an approval from the push it follows, and
+`cancel-in-progress: false` would re-run heavy CI twice instead of restarting once.
+Exposure is limited because heavy CI is deferred until review clears, so heavy
+builds usually start only after the AI reviewer is done; the vcpkg cache (issue
+#148) further lowers the restart cost. Detecting "approval with no new commits"
+would need run-history bookkeeping not worth the complexity here.
+
 **Interpreting skipped heavy jobs:** when the gate defers, `engine`/`engine-linux`/
 `clang-tidy` show **skipped** — a skip is *not* a failure and does not make the PR red.
 If you need heavy CI regardless of the gate, run `workflow_dispatch` (runs every job);

@@ -45,6 +45,16 @@ on:
 # filter diffs `before..after` against main's tip — B's changes are already in
 # that base, so the gates B needed would silently never run. Evidence in flight
 # on main must not be dropped, and no run may go unchecked.
+#
+# Known trade-off: a review submission — even a human APPROVE on an unchanged
+# head — joins this group, so it cancels the PR's in-flight run and restarts it;
+# a heavy engine build already running restarts from scratch. Accepted because
+# review runs must cancel superseded push runs, and the alternatives are worse
+# (keying the group by head SHA does not separate an approval from the push it
+# follows; cancel-in-progress:false would re-run heavy CI twice). Detecting
+# "approval with no new commits" needs run-history bookkeeping not worth the
+# complexity; the vcpkg cache in issue #148 lowers the restart cost. See
+# .github/skills/pr-workflow/SKILL.md (Known limitations).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' }}

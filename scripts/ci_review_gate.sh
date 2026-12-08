@@ -31,7 +31,10 @@
 # and ignores a trailing "[bot]", and any login ending in "[bot]" is also treated
 # as an AI reviewer. NOTE: the reviews API reports Devin as
 # "devin-ai-integration[bot]" while review-thread comments report it as
-# "devin-ai-integration"; the "[bot]"-stripping normalization bridges the two.
+# "devin-ai-integration"; the "[bot]"-stripping normalization bridges the two,
+# and a review thread whose first comment author has __typename "Bot" is always
+# treated as AI-started (see section (b)). Review threads are read across every
+# page (GraphQL caps each at first=100) so no unresolved AI finding is missed.
 set -uo pipefail
 
 out="${GITHUB_OUTPUT:-/dev/stdout}"
@@ -154,24 +157,61 @@ while IFS= read -r ai; do
 done <<< "$ai_reviewers"
 
 # --- (b) zero unresolved AI-started review threads --------------------------
-threads_tsv="$(gh api graphql \
-  -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved isOutdated comments(first:1){nodes{author{login}}}}}}}}' \
-  -F owner="${REPO%%/*}" -F name="${REPO##*/}" -F number="$PR_NUMBER" \
-  --jq '.data.repository.pullRequest.reviewThreads.nodes[] | [(.isResolved|tostring), (.isOutdated|tostring), (.comments.nodes[0].author.login // "")] | @tsv' 2>/dev/null)" \
-  || failopen "failed to read review threads"
+# reviewThreads is capped at first=100 per page, so walk every page via
+# endCursor: an unresolved AI finding past page 1 must not be missed, because a
+# false "reviewed-clean" verdict would wrongly trigger the build-heavy jobs.
+#
+# A thread counts as AI-started when GraphQL reports the first comment author's
+# __typename as "Bot" OR is_ai matches the login. The reviews REST API spells a
+# bot "x[bot]" while review-thread comments spell it "x" (no suffix), so the
+# __typename closes that gap for AI bots outside CI_AI_REVIEWERS; is_ai(login)
+# is kept as a fallback for configured reviewers and any "[bot]"-suffixed login.
+#
+# gh's --jq renders each page as 0x1f (unit-separator) delimited rows: a
+# non-whitespace separator, so an empty login/typename field does not collapse
+# under IFS splitting the way a tab would. Each page ends with a "__PAGE__" row
+# carrying pageInfo.hasNextPage/endCursor to drive the loop.
+JQ_THREAD_PAGE='
+  .data.repository.pullRequest.reviewThreads as $rt |
+  ($rt.nodes[] |
+    "\(.isResolved|tostring)\u001f\(.isOutdated|tostring)\u001f\(.comments.nodes[0].author.login // "")\u001f\(.comments.nodes[0].author.__typename // "")"),
+  ("__PAGE__\u001f\($rt.pageInfo.hasNextPage|tostring)\u001f\($rt.pageInfo.endCursor // "")")
+'
+Q_THREAD_FIRST='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}}}}}'
+Q_THREAD_AFTER='query($owner:String!,$name:String!,$number:Int!,$after:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{author{login __typename}}}}}}}}'
 
 unresolved_ai=0
 unresolved_human=0
-while IFS=$'\t' read -r resolved outdated author; do
-  [ -z "$resolved" ] && continue
-  if [ "$resolved" = "false" ]; then
-    if is_ai "$author"; then
-      unresolved_ai=$((unresolved_ai + 1))
-    else
-      unresolved_human=$((unresolved_human + 1))
-    fi
+cursor=""
+pages=0
+while :; do
+  pages=$((pages + 1))
+  if [ "$pages" -gt 100 ]; then
+    failopen "review-thread pagination exceeded 100 pages (>10000 threads); refusing to guess"
   fi
-done <<< "$threads_tsv"
+  if [ -z "$cursor" ]; then
+    page_out="$(gh api graphql -f query="$Q_THREAD_FIRST" \
+      -F owner="${REPO%%/*}" -F name="${REPO##*/}" -F number="$PR_NUMBER" \
+      --jq "$JQ_THREAD_PAGE" 2>/dev/null)" || failopen "failed to read review threads"
+  else
+    page_out="$(gh api graphql -f query="$Q_THREAD_AFTER" \
+      -F owner="${REPO%%/*}" -F name="${REPO##*/}" -F number="$PR_NUMBER" -F after="$cursor" \
+      --jq "$JQ_THREAD_PAGE" 2>/dev/null)" || failopen "failed to read review threads"
+  fi
+  has_next="false"
+  while IFS=$'\x1f' read -r f1 f2 f3 f4; do
+    if [ "$f1" = "__PAGE__" ]; then
+      has_next="$f2"; cursor="$f3"
+    elif [ "$f1" = "false" ]; then
+      if [ "$f4" = "Bot" ] || is_ai "$f3"; then
+        unresolved_ai=$((unresolved_ai + 1))
+      else
+        unresolved_human=$((unresolved_human + 1))
+      fi
+    fi
+  done <<< "$page_out"
+  { [ "$has_next" = "true" ] && [ -n "$cursor" ]; } || break
+done
 
 if [ "$unresolved_ai" -gt 0 ]; then
   log "REVIEW GATE: ${unresolved_ai} unresolved AI review thread(s) on PR #${PR_NUMBER}; heavy CI deferred."
