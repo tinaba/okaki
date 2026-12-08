@@ -7,6 +7,16 @@ use std::sync::{Arc, Mutex};
 
 /// Receives engine lifecycle audit events. Codes are the stable registry
 /// strings from `schema/errors.yaml` (via `okaki_errors::codes`).
+///
+/// ## Publication order
+///
+/// An event is **always recorded before** the status transition that makes it
+/// observable. A caller that observes a status implying "something happened"
+/// is therefore guaranteed to observe the matching event, and tests may assert
+/// on the sink once the state is visible without a second barrier. The reverse
+/// order — publishing state first and auditing afterwards — is a defect: it
+/// lets an observer conclude from a state change that an event exists when the
+/// write has not landed yet.
 pub trait AuditSink: Send + Sync {
     fn audit(&self, code: &str, message: &str);
 }
