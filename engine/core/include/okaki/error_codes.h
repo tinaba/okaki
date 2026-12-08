@@ -2,41 +2,51 @@
 // DO NOT EDIT: edit schema/errors.yaml and run scripts/gen_errors.py.
 #pragma once
 
+#include <cstdint>
+
 namespace okaki::errors {
 
-enum class Severity { Fatal, Error, Warn };
+// The registry has three severities, so an `int` base would carry three
+// bytes no entry uses; the engine's clang-tidy gate rejects that under
+// `performance-enum-size`.
+enum class Severity : std::uint8_t { Fatal, Error, Warn };
 
+// Fields run wide-to-narrow - the borrowed strings, then the status code,
+// then the one-byte severity - so no field straddles another's alignment
+// and the struct carries no internal padding. The engine's clang-tidy
+// gate reads padding as an error under `performance.*`. The row
+// initialisers below must mirror this declaration order.
 struct ErrorSpec {
   const char* code;
-  Severity severity;
   const char* component;
   const char* explanation;
   const char* remediation;
   const char* kb;
-  int http;  // 0 = not surfaced over HTTP
   const char* runbook;
+  int http;  // 0 = not surfaced over HTTP
+  Severity severity;
 };
 
 // All registered codes, in registry order (append-only; design §5.1).
 inline constexpr ErrorSpec kErrorRegistry[] = {
-    {"OKK-CPV-0001", Severity::Fatal, "CPV", "Startup configuration is invalid or internally inconsistent.", "Run `okakictl config validate` and correct the reported field in the service configuration.", "OKK-KB-0001", 500, "docs/runbooks/config-invalid.md"},
-    {"OKK-SEC-0101", Severity::Fatal, "SEC", "The control plane refused to bind a listener outside loopback.", "Set the listen address to a loopback address; remote access requires an explicitly documented reverse-proxy setup.", "OKK-KB-0002", 0, "docs/runbooks/sec-bind-loopback.md"},
-    {"OKK-SVC-0102", Severity::Fatal, "SVC", "A second okakid instance is already holding the service lock.", "Inspect the running service (`okakictl status`); stop the duplicate or the service, then restart.", "OKK-KB-0003", 0, "docs/runbooks/service-lock-conflict.md"},
-    {"OKK-ENG-BINARY-MISSING", Severity::Error, "ENG", "The engine image or a required library is absent or unloadable; it was never attempted.", "Reinstall the okaki package or restore the engine binary from installation media; do not copy binaries between machines.", "OKK-KB-0004", 503, "docs/runbooks/engine-binary-missing.md"},
-    {"OKK-ENG-START-FAILED", Severity::Error, "ENG", "The engine process started but failed initialization before the handshake completed.", "Check the engine event log and driver state; if the failure repeats, export a diagnostic bundle.", "OKK-KB-0005", 503, "docs/runbooks/engine-start-failed.md"},
-    {"OKK-BOOT-RACE", Severity::Warn, "BOOT", "A same-version engine without a held startup lease was detected and reaped at startup.", "No action expected in normal operation; if persistent, export a diagnostic bundle to identify the spawner.", "OKK-KB-0006", 0, "docs/runbooks/engine-start-failed.md"},
-    {"OKK-ENG-CRASH", Severity::Error, "ENG", "The engine process exited unexpectedly; the supervisor restart policy was applied.", "Wait for the supervisor restart; if crashes repeat, export a diagnostic bundle including the CrashReport evidence.", "OKK-KB-0007", 503, "docs/runbooks/engine-crash-hang.md"},
-    {"OKK-ENG-HANG", Severity::Error, "ENG", "The engine missed its heartbeat deadline; it is being treated as unresponsive.", "Check GPU state and queue pressure; if the hang repeats, export a diagnostic bundle including the thermal snapshot.", "OKK-KB-0008", 503, "docs/runbooks/engine-crash-hang.md"},
-    {"OKK-SRV-OVERLOADED", Severity::Warn, "SRV", "The bounded request queue is full.", "Retry after the reported Retry-After interval; reduce concurrency or raise the documented queue bound.", "OKK-KB-0009", 429, "docs/runbooks/queue-overload.md"},
-    {"OKK-ADM-0001", Severity::Warn, "ADM", "The engine reset request was rejected because it did not carry an explicit confirmation.", "Re-send POST /admin/v1/engine/reset with confirm=true in the JSON body after reviewing the quarantine reason in /admin/v1/status.", "OKK-KB-0011", 400, "docs/runbooks/admin-reset-confirm.md"},
-    {"OKK-SEC-0102", Severity::Error, "SEC", "A request to the engine gRPC surface failed the per-instance token check (missing or mismatched x-okaki-instance-token).", "Do not talk to the engine directly; restart the service so the control plane re-handshakes with a fresh instance token.", "OKK-KB-0010", 401, "docs/runbooks/engine-instance-token.md"},
-    {"OKK-MDL-GGUF-NOT-GGUF", Severity::Error, "MDL", "The file is not a GGUF model okaki can read (wrong magic, or a format version the reader refuses).", "Re-download the model from its publisher and check the file header; do not rename a non-GGUF file to look like one.", "OKK-KB-0012", 422, "docs/runbooks/model-gguf-rejected.md"},
-    {"OKK-MDL-GGUF-MALFORMED", Severity::Error, "MDL", "The GGUF structure is internally inconsistent (truncated record, bad tensor name, shape, type, or offset).", "Discard the file and re-acquire it from the publisher; a structurally inconsistent file is never repaired in place.", "OKK-KB-0013", 422, "docs/runbooks/model-gguf-rejected.md"},
-    {"OKK-MDL-GGUF-TOO-LARGE", Severity::Error, "MDL", "The GGUF declares counts, offsets, or sizes beyond the ceiling okaki will allocate or address for.", "Use a smaller quantisation of the same model, or raise the documented ceiling deliberately; do not bypass the bound at runtime.", "OKK-KB-0014", 422, "docs/runbooks/model-gguf-rejected.md"},
-    {"OKK-SEC-0103", Severity::Error, "SEC", "A model or staging path was rejected because it escapes the approved roots, or is unreachable as configured.", "Point the model at a path inside an approved root, or add that directory to the approved roots; never follow a symlink or junction out of a root.", "OKK-KB-0015", 422, "docs/runbooks/sec-path-escape.md"},
-    {"OKK-TPL-UNSUPPORTED", Severity::Error, "TPL", "The model's chat template uses a statement, expression, filter, or name outside the subset documented in schema/templates/jinja-subset.yaml.", "Read the rejected construct out of the model card or the GGUF `tokenizer.chat_template`, then either pick a model that ships a template within the subset or raise a scope decision; okaki never approximates an unsupported construct.", "OKK-KB-0016", 422, "docs/runbooks/chat-template-rejected.md"},
-    {"OKK-TPL-LIMIT", Severity::Error, "TPL", "The model's chat template is larger or more deeply nested than the ceiling okaki will parse or allocate for.", "Use a model with a flatter or shorter template; raising the ceiling is a documented scope change, not a runtime override.", "OKK-KB-0017", 422, "docs/runbooks/chat-template-rejected.md"},
-    {"OKK-TPL-MALFORMED", Severity::Error, "TPL", "The model's chat template is not well-formed (unterminated tag or string literal, empty expression, broken literal, or unbalanced block).", "The template is corrupted or was generated for a different engine; re-acquire the model and check the `tokenizer.chat_template` value it carries.", "OKK-KB-0018", 422, "docs/runbooks/chat-template-rejected.md"},
+    {"OKK-CPV-0001", "CPV", "Startup configuration is invalid or internally inconsistent.", "Run `okakictl config validate` and correct the reported field in the service configuration.", "OKK-KB-0001", "docs/runbooks/config-invalid.md", 500, Severity::Fatal },
+    {"OKK-SEC-0101", "SEC", "The control plane refused to bind a listener outside loopback.", "Set the listen address to a loopback address; remote access requires an explicitly documented reverse-proxy setup.", "OKK-KB-0002", "docs/runbooks/sec-bind-loopback.md", 0, Severity::Fatal },
+    {"OKK-SVC-0102", "SVC", "A second okakid instance is already holding the service lock.", "Inspect the running service (`okakictl status`); stop the duplicate or the service, then restart.", "OKK-KB-0003", "docs/runbooks/service-lock-conflict.md", 0, Severity::Fatal },
+    {"OKK-ENG-BINARY-MISSING", "ENG", "The engine image or a required library is absent or unloadable; it was never attempted.", "Reinstall the okaki package or restore the engine binary from installation media; do not copy binaries between machines.", "OKK-KB-0004", "docs/runbooks/engine-binary-missing.md", 503, Severity::Error },
+    {"OKK-ENG-START-FAILED", "ENG", "The engine process started but failed initialization before the handshake completed.", "Check the engine event log and driver state; if the failure repeats, export a diagnostic bundle.", "OKK-KB-0005", "docs/runbooks/engine-start-failed.md", 503, Severity::Error },
+    {"OKK-BOOT-RACE", "BOOT", "A same-version engine without a held startup lease was detected and reaped at startup.", "No action expected in normal operation; if persistent, export a diagnostic bundle to identify the spawner.", "OKK-KB-0006", "docs/runbooks/engine-start-failed.md", 0, Severity::Warn },
+    {"OKK-ENG-CRASH", "ENG", "The engine process exited unexpectedly; the supervisor restart policy was applied.", "Wait for the supervisor restart; if crashes repeat, export a diagnostic bundle including the CrashReport evidence.", "OKK-KB-0007", "docs/runbooks/engine-crash-hang.md", 503, Severity::Error },
+    {"OKK-ENG-HANG", "ENG", "The engine missed its heartbeat deadline; it is being treated as unresponsive.", "Check GPU state and queue pressure; if the hang repeats, export a diagnostic bundle including the thermal snapshot.", "OKK-KB-0008", "docs/runbooks/engine-crash-hang.md", 503, Severity::Error },
+    {"OKK-SRV-OVERLOADED", "SRV", "The bounded request queue is full.", "Retry after the reported Retry-After interval; reduce concurrency or raise the documented queue bound.", "OKK-KB-0009", "docs/runbooks/queue-overload.md", 429, Severity::Warn },
+    {"OKK-ADM-0001", "ADM", "The engine reset request was rejected because it did not carry an explicit confirmation.", "Re-send POST /admin/v1/engine/reset with confirm=true in the JSON body after reviewing the quarantine reason in /admin/v1/status.", "OKK-KB-0011", "docs/runbooks/admin-reset-confirm.md", 400, Severity::Warn },
+    {"OKK-SEC-0102", "SEC", "A request to the engine gRPC surface failed the per-instance token check (missing or mismatched x-okaki-instance-token).", "Do not talk to the engine directly; restart the service so the control plane re-handshakes with a fresh instance token.", "OKK-KB-0010", "docs/runbooks/engine-instance-token.md", 401, Severity::Error },
+    {"OKK-MDL-GGUF-NOT-GGUF", "MDL", "The file is not a GGUF model okaki can read (wrong magic, or a format version the reader refuses).", "Re-download the model from its publisher and check the file header; do not rename a non-GGUF file to look like one.", "OKK-KB-0012", "docs/runbooks/model-gguf-rejected.md", 422, Severity::Error },
+    {"OKK-MDL-GGUF-MALFORMED", "MDL", "The GGUF structure is internally inconsistent (truncated record, bad tensor name, shape, type, or offset).", "Discard the file and re-acquire it from the publisher; a structurally inconsistent file is never repaired in place.", "OKK-KB-0013", "docs/runbooks/model-gguf-rejected.md", 422, Severity::Error },
+    {"OKK-MDL-GGUF-TOO-LARGE", "MDL", "The GGUF declares counts, offsets, or sizes beyond the ceiling okaki will allocate or address for.", "Use a smaller quantisation of the same model, or raise the documented ceiling deliberately; do not bypass the bound at runtime.", "OKK-KB-0014", "docs/runbooks/model-gguf-rejected.md", 422, Severity::Error },
+    {"OKK-SEC-0103", "SEC", "A model or staging path was rejected because it escapes the approved roots, or is unreachable as configured.", "Point the model at a path inside an approved root, or add that directory to the approved roots; never follow a symlink or junction out of a root.", "OKK-KB-0015", "docs/runbooks/sec-path-escape.md", 422, Severity::Error },
+    {"OKK-TPL-UNSUPPORTED", "TPL", "The model's chat template uses a statement, expression, filter, or name outside the subset documented in schema/templates/jinja-subset.yaml.", "Read the rejected construct out of the model card or the GGUF `tokenizer.chat_template`, then either pick a model that ships a template within the subset or raise a scope decision; okaki never approximates an unsupported construct.", "OKK-KB-0016", "docs/runbooks/chat-template-rejected.md", 422, Severity::Error },
+    {"OKK-TPL-LIMIT", "TPL", "The model's chat template is larger or more deeply nested than the ceiling okaki will parse or allocate for.", "Use a model with a flatter or shorter template; raising the ceiling is a documented scope change, not a runtime override.", "OKK-KB-0017", "docs/runbooks/chat-template-rejected.md", 422, Severity::Error },
+    {"OKK-TPL-MALFORMED", "TPL", "The model's chat template is not well-formed (unterminated tag or string literal, empty expression, broken literal, or unbalanced block).", "The template is corrupted or was generated for a different engine; re-acquire the model and check the `tokenizer.chat_template` value it carries.", "OKK-KB-0018", "docs/runbooks/chat-template-rejected.md", 422, Severity::Error },
 };
 
 }  // namespace okaki::errors
