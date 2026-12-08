@@ -1,0 +1,469 @@
+# Self-test corpus for the conformance harness.
+#
+# Each entry's `input` is a candidate vector document and each `expect` names
+# the verdict the harness validator must reach. These are not assertions about
+# GGUF, tokenizer, or template behaviour — they are assertions that the
+# harness's fail-closed rules fire, which is the contract the vector suites in
+# PR-023b-2, PR-025b, and PR-026b are measured against.
+#
+# `reason` is matched against the set of reasons the run produced, so a vector
+# may pass even when the validator also reports an adjacent finding.
+schema_version: 1
+suite: selftest
+provenance:
+  source: okaki in-repository self-test corpus, authored for this harness
+  licence: MIT
+  reference_record: selftest
+vectors:
+  - id: selftest-accept-wellformed
+    description: A complete document satisfies every rule and is accepted.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: nested-wellformed
+          description: A nested entry exercising the same rules.
+          input:
+            note: any structure is accepted as a vector input
+          expect:
+            verdict: accept
+            reason: null
+    expect:
+      verdict: accept
+      reason: null
+
+  - id: selftest-reject-unknown-top-level-field
+    description: A field the runner does not know is never silently ignored.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: nested-unknown-field
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+      expected: typo-that-must-be-rejected
+    expect:
+      verdict: reject
+      reason: unknown-field
+
+  - id: selftest-reject-bad-schema-version
+    description: A document written against another schema version is refused.
+    input:
+      schema_version: 2
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: nested-bad-version
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: bad-schema-version
+
+  - id: selftest-reject-unknown-suite
+    description: A suite name the runner does not know is refused.
+    input:
+      schema_version: 1
+      suite: holography
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: nested-unknown-suite
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: unknown-suite
+
+  - id: selftest-reject-missing-provenance
+    description: Without provenance the corpus cannot be licensed, so it is refused.
+    input:
+      schema_version: 1
+      suite: selftest
+      vectors:
+        - id: nested-no-provenance
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: missing-provenance
+
+  - id: selftest-reject-missing-source
+    description: Provenance without a source cannot be traced back to a specification.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: nested-no-source
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: missing-source
+
+  - id: selftest-reject-missing-licence
+    description: Provenance without a licence cannot be redistributed.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        reference_record: selftest
+      vectors:
+        - id: nested-no-licence
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: missing-licence
+
+  - id: selftest-reject-unlicensed
+    description: A licence outside the allowlist is refused even when it is named.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: some vendor internal corpus
+        licence: Proprietary
+        reference_record: selftest
+      vectors:
+        - id: nested-unlicensed
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: unlicensed
+
+  - id: selftest-reject-missing-reference-record
+    description: A vector must name the Reference Record it derives from.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+      vectors:
+        - id: nested-no-record
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: missing-reference-record
+
+  - id: selftest-reject-unknown-reference-record
+    description: A Reference Record that does not exist in docs/references is refused.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: no-such-record
+      vectors:
+        - id: nested-bad-record
+          description: An otherwise well-formed nested entry.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: unknown-reference-record
+
+  - id: selftest-reject-empty-vector-set
+    description: An empty corpus is refused rather than reported as passing.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors: []
+    expect:
+      verdict: reject
+      reason: empty-vector-set
+
+  - id: selftest-reject-missing-id
+    description: A vector without an identifier cannot be reported or tracked.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - description: An entry with no id.
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: missing-id
+
+  - id: selftest-reject-duplicate-id
+    description: Two vectors sharing an id make results ambiguous.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: shared-id
+          description: The first of two entries with the same id.
+          input:
+            note: first
+          expect:
+            verdict: accept
+        - id: shared-id
+          description: The second of two entries with the same id.
+          input:
+            note: second
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: duplicate-id
+
+  - id: selftest-reject-missing-description
+    description: A vector must say what it is checking.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: no-description
+          input:
+            note: unused
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: missing-description
+
+  - id: selftest-reject-missing-input
+    description: A vector must carry the input it exercises.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: no-input
+          description: An entry with no input.
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: missing-input
+
+  - id: selftest-reject-missing-expect
+    description: A vector with no expectation asserts nothing and is refused.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: no-expect
+          description: An entry with no expect block.
+          input:
+            note: unused
+    expect:
+      verdict: reject
+      reason: missing-expect
+
+  - id: selftest-reject-unknown-verdict
+    description: A verdict outside accept and reject is refused.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: bad-verdict
+          description: An entry with an unrecognised verdict.
+          input:
+            note: unused
+          expect:
+            verdict: maybe
+            reason: null
+    expect:
+      verdict: reject
+      reason: unknown-verdict
+
+  - id: selftest-reject-missing-reason
+    description: A rejected fragment must name the rule it is meant to trip.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: no-reason
+          description: An entry expecting rejection without naming a reason.
+          input:
+            note: unused
+          expect:
+            verdict: reject
+    expect:
+      verdict: reject
+      reason: missing-reason
+
+  - id: selftest-reject-unknown-reason
+    description: A reason token the runner cannot emit is refused.
+    input:
+      schema_version: 1
+      suite: selftest
+      provenance:
+        source: okaki in-repository self-test corpus
+        licence: MIT
+        reference_record: selftest
+      vectors:
+        - id: bad-reason
+          description: An entry naming a reason that does not exist.
+          input:
+            note: unused
+          expect:
+            verdict: reject
+            reason: vibes-based
+    expect:
+      verdict: reject
+      reason: unknown-reason
+
+  - id: selftest-accept-negative-with-registered-code
+    description: A negative vector naming a registered code is accepted.
+    input:
+      schema_version: 1
+      suite: gguf
+      provenance:
+        source: GGUF specification, https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+        licence: MIT
+        reference_record: gguf-spec
+      vectors:
+        - id: nested-negative-registered
+          description: A truncated file must fail closed with a registered code.
+          input:
+            bytes: 0000
+          expect:
+            ok: false
+            code: OKK-MDL-GGUF-MALFORMED
+    expect:
+      verdict: accept
+      reason: null
+
+  - id: selftest-reject-missing-ok
+    description: A non-selftest vector must state the expected outcome.
+    input:
+      schema_version: 1
+      suite: gguf
+      provenance:
+        source: GGUF specification, https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+        licence: MIT
+        reference_record: gguf-spec
+      vectors:
+        - id: nested-no-ok
+          description: An entry whose expect block is written for the selftest suite.
+          input:
+            bytes: 0000
+          expect:
+            verdict: accept
+    expect:
+      verdict: reject
+      reason: missing-ok
+
+  - id: selftest-reject-missing-error-code
+    description: A negative vector without a code cannot be traced to the registry.
+    input:
+      schema_version: 1
+      suite: gguf
+      provenance:
+        source: GGUF specification, https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+        licence: MIT
+        reference_record: gguf-spec
+      vectors:
+        - id: nested-no-code
+          description: An entry expecting failure with no code.
+          input:
+            bytes: 0000
+          expect:
+            ok: false
+    expect:
+      verdict: reject
+      reason: missing-error-code
+
+  - id: selftest-reject-unregistered-code
+    description: A code absent from schema/errors.yaml is refused.
+    input:
+      schema_version: 1
+      suite: gguf
+      provenance:
+        source: GGUF specification, https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+        licence: MIT
+        reference_record: gguf-spec
+      vectors:
+        - id: nested-bad-code
+          description: An entry citing a code the registry does not define.
+          input:
+            bytes: 0000
+          expect:
+            ok: false
+            code: OKK-MDL-GGUF-EXPLODED
+    expect:
+      verdict: reject
+      reason: unregistered-code
