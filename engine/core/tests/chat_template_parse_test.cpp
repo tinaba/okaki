@@ -570,6 +570,170 @@ void test_unsupported_filters_are_refused() {
     }
 }
 
+// --- regressions: one shape per fail-closed surface ---------------------------
+
+// A `{%-` trims the literal run that ends at it, and that run is not necessarily
+// the last statement in the AST: when a block closed in between, trimming the
+// last statement would rewrite a statement the block no longer owns and leave a
+// branch body range reaching outside its own block.
+void test_strip_marker_trims_only_its_own_run() {
+    TemplateAst ast;
+    const std::string source = "{% if messages %}x {% endif %}{%- if tools %}y{% endif %}";
+    assert(parse_chat_template(source, TemplateLimits{}, ast) == TemplateStatus::kOk);
+    assert(ast.statements.size() == 4u);
+    assert(at(ast, 0).kind == TemplateStmtKind::kIf);
+    assert(at(ast, 0).branches.size() == 1u);
+    // The first block keeps its body: the second tag's hyphen does not reach it.
+    assert(at(ast, 0).branches[0].body_begin == 1u);
+    assert(at(ast, 0).branches[0].body_count == 1u);
+    assert(at(ast, 1).kind == TemplateStmtKind::kText);
+    assert(at(ast, 1).text == "x ");
+    assert(at(ast, 2).kind == TemplateStmtKind::kIf);
+    assert(at(ast, 3).kind == TemplateStmtKind::kText);
+    assert(at(ast, 3).text == "y");
+
+    // The reported shape: an output tag whose `{%-` follows a closed block whose
+    // body is one space. The hyphen belongs to the empty run after `{% endif %}`,
+    // so the block body is not trimmed at all, and the output tag is pushed after
+    // the block closed rather than being rewritten into it.
+    TemplateAst output;
+    assert(parse_chat_template("{% if messages %} {% endif %}{{- bos_token }}", TemplateLimits{},
+                               output) == TemplateStatus::kOk);
+    assert(output.statements.size() == 3u);
+    assert(at(output, 0).kind == TemplateStmtKind::kIf);
+    assert(at(output, 0).branches[0].body_begin == 1u);
+    assert(at(output, 0).branches[0].body_count == 1u);
+    assert(at(output, 1).kind == TemplateStmtKind::kText);
+    assert(at(output, 1).text == " ");
+    assert(at(output, 2).kind == TemplateStmtKind::kOutput);
+    assert(output.expressions[at(output, 2).expression].text == "bos_token");
+}
+
+// `a if b` is not a conditional: the spec's `conditional` has three operands, and
+// the parse has to say so instead of returning the sentinel under kOk, which
+// would leave a statement whose expression slot indexes nothing.
+void test_conditional_without_else_is_refused() {
+    assert(parse("{{ messages if tools }}") == TemplateStatus::kUnsupportedExpression);
+    assert(parse("{{ messages if tools else null }}") == TemplateStatus::kOk);
+    // A block condition is the other caller that stores an expression index, so
+    // the same refusal has to reach it.
+    assert(parse("{% if messages if tools %}x{% endif %}") ==
+           TemplateStatus::kUnsupportedExpression);
+}
+
+// A subscript key and a filter argument are whole expressions, so both descend the
+// same depth ceiling. Neither used to count, which made `limits.depth` bypassable
+// by a template with no block nesting at all.
+void test_subscript_and_filter_arguments_descend_the_ceiling() {
+    std::string subscripted = "{{ ";
+    for (int i = 0; i < 40; ++i) {
+        subscripted += "messages[";
+    }
+    subscripted += "messages";
+    for (int i = 0; i < 40; ++i) {
+        subscripted += "]";
+    }
+    subscripted += " }}";
+    assert(parse(subscripted) == TemplateStatus::kTooDeep);
+
+    std::string filtered = "{{ ";
+    for (int i = 0; i < 40; ++i) {
+        filtered += "messages | join(";
+    }
+    filtered += "messages";
+    for (int i = 0; i < 40; ++i) {
+        filtered += ")";
+    }
+    filtered += " }}";
+    assert(parse(filtered) == TemplateStatus::kTooDeep);
+
+    // Two levels sit inside the ceiling, so these are bounds and not a refusal of
+    // the two forms.
+    assert(parse(R"({{ messages | join(messages | join("a")) }})") == TemplateStatus::kOk);
+    assert(parse("{{ messages[messages[0]] }}") == TemplateStatus::kOk);
+}
+
+// A `}` inside a dict literal is not the tag's delimiter, so a nested dict can be
+// filtered without the tag ending in the middle of it.
+void test_nested_dict_literal_does_not_end_the_tag() {
+    TemplateAst ast;
+    const std::string source = R"({{ {"a": {"b": 1}} | tojson }})";
+    assert(parse_chat_template(source, TemplateLimits{}, ast) == TemplateStatus::kOk);
+    assert(ast.statements.size() == 1u);
+    const TemplateExpr& filter = ast.expressions[at(ast, 0).expression];
+    assert(filter.kind == TemplateExprKind::kFilter);
+    assert(filter.text == "tojson");
+    const TemplateExpr& outer = child(ast, filter, 0);
+    assert(outer.kind == TemplateExprKind::kDict);
+    const TemplateExpr& inner = child(ast, outer, 1);
+    assert(inner.kind == TemplateExprKind::kDict);
+    assert(child(ast, inner, 0).kind == TemplateExprKind::kString);
+
+    // A brace inside a string is still just a character, and a dict literal whose
+    // closing brace really is missing is still reported.
+    assert(parse(R"({{ "}}" }})") == TemplateStatus::kOk);
+    assert(parse(R"({{ {"a": 1} }})") == TemplateStatus::kOk);
+    assert(parse(R"({{ {"a": 1 }})") != TemplateStatus::kOk);
+}
+
+// `{% else %}`, `{% endif %}` and `{% endfor %}` take no argument, so trailing
+// content is a rejection: reading `{% else if cond %}` as `{% else %}` would
+// quietly add a branch that always runs.
+void test_block_closers_take_no_trailing_content() {
+    assert(parse("{% if messages %}a{% else if tools %}b{% endif %}") ==
+           TemplateStatus::kUnsupportedExpression);
+    assert(parse("{% if messages %}a{% endif extra %}") == TemplateStatus::kUnsupportedExpression);
+    assert(parse("{% for m in messages %}a{% endfor extra %}") ==
+           TemplateStatus::kUnsupportedExpression);
+    // The accepted forms are unchanged.
+    assert(parse("{% if messages %}a{% else %}b{% endif %}") == TemplateStatus::kOk);
+    assert(parse("{% for m in messages %}a{% endfor %}") == TemplateStatus::kOk);
+}
+
+// An `{% else %}` closes the branch chain, so an `{% elif %}` or a second
+// `{% else %}` after it would be a branch that can never be taken.
+void test_branches_after_else_are_refused() {
+    assert(parse("{% if messages %}a{% else %}b{% else %}c{% endif %}") ==
+           TemplateStatus::kUnexpectedStatement);
+    assert(parse("{% if messages %}a{% else %}b{% elif tools %}c{% endif %}") ==
+           TemplateStatus::kUnexpectedStatement);
+    // One `{% elif %}` chain ending in `{% else %}` is still accepted.
+    assert(parse("{% if messages %}a{% elif tools %}b{% else %}c{% endif %}") ==
+           TemplateStatus::kOk);
+}
+
+// `not` after an operand is only ever the start of `not in`; the prefix operator is
+// handled one level up, so a bare `not` has to be refused instead of dropped.
+void test_not_without_in_is_refused() {
+    assert(parse("{{ messages not }}") == TemplateStatus::kUnsupportedExpression);
+    assert(parse("{{ messages not add_generation_prompt }}") ==
+           TemplateStatus::kUnsupportedExpression);
+    assert(parse("{{ messages not in tools }}") == TemplateStatus::kOk);
+    assert(parse("{% if not messages %}x{% endif %}") == TemplateStatus::kOk);
+}
+
+// Whitespace is not significant between the tokens of an expression, which is how
+// `+` and `|` already behave. A dot with no attribute after it stays trailing
+// content rather than being dropped.
+void test_postfix_whitespace_is_not_significant() {
+    TemplateAst ast;
+    assert(parse_chat_template("{{ messages [0] }}", TemplateLimits{}, ast) ==
+           TemplateStatus::kOk);
+    assert(ast.expressions[at(ast, 0).expression].kind == TemplateExprKind::kSubscript);
+
+    TemplateAst dotted;
+    assert(parse_chat_template("{% for m in messages %}{{ m . content }}{% endfor %}",
+                               TemplateLimits{}, dotted) == TemplateStatus::kOk);
+    const TemplateExpr& attribute = dotted.expressions[at(dotted, 1).expression];
+    assert(attribute.kind == TemplateExprKind::kSubscript);
+    assert(child(dotted, attribute, 1).kind == TemplateExprKind::kString);
+    assert(child(dotted, attribute, 1).text == "content");
+
+    assert(parse("{{ messages. }}") == TemplateStatus::kUnsupportedExpression);
+    assert(parse("{{ messages . }}") == TemplateStatus::kUnsupportedExpression);
+    assert(parse("{{ messages [0 }}") != TemplateStatus::kOk);
+}
+
 // --- the ceilings -------------------------------------------------------------
 
 // Each of these three tests passes only because a ceiling exists: with the
@@ -745,6 +909,14 @@ int main() {
 
     test_unsupported_statements_are_refused();
     test_unsupported_expressions_are_refused();
+    test_strip_marker_trims_only_its_own_run();
+    test_conditional_without_else_is_refused();
+    test_subscript_and_filter_arguments_descend_the_ceiling();
+    test_nested_dict_literal_does_not_end_the_tag();
+    test_block_closers_take_no_trailing_content();
+    test_branches_after_else_are_refused();
+    test_not_without_in_is_refused();
+    test_postfix_whitespace_is_not_significant();
     test_dict_keys_must_be_literal_strings();
     test_for_targets_must_be_one_identifier();
     test_names_outside_the_context_are_refused();

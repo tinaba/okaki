@@ -213,8 +213,15 @@ TemplateStatus scan_tag(std::string_view source, std::size_t from, Tag& tag) noe
 
     // A comment body is raw text, so the spec's "nested comment markers are not
     // recognised" is implemented by not looking for strings inside it.
+    //
+    // A `}` only closes the tag when no dict literal is still open, so
+    // `{{ {"a": {"b": 1}} | tojson }}` ends at the last `}}` and not at the first
+    // one. Only `{` is tracked, because a dict literal is the sole place the
+    // subset's grammar can put a `}` inside an expression, and the literals' own
+    // strings are skipped above.
     std::size_t cursor = body_begin;
     std::size_t close_begin = source.size();
+    std::size_t brace_depth = 0;
     bool found = false;
     while (cursor + 1 < source.size()) {
         const char c = source[cursor];
@@ -226,7 +233,11 @@ TemplateStatus scan_tag(std::string_view source, std::size_t from, Tag& tag) noe
             cursor = after;
             continue;
         }
-        if (c == closer && source[cursor + 1] == '}') {
+        if (c == '{') {
+            ++brace_depth;
+        } else if (c == '}' && brace_depth > 0) {
+            --brace_depth;
+        } else if (c == closer && source[cursor + 1] == '}') {
             close_begin = cursor;
             found = true;
             break;
@@ -398,7 +409,17 @@ private:
             return kNoTemplateExpr;
         }
         const std::uint32_t condition = parse_or();
-        if (status_ != TemplateStatus::kOk || !match_word("else")) {
+        if (status_ != TemplateStatus::kOk) {
+            leave_depth();
+            return kNoTemplateExpr;
+        }
+        if (!match_word("else")) {
+            // The spec's `conditional` has three operands, so `a if b` is not an
+            // expression at all. Leaving the status alone here would hand the
+            // caller kOk together with the sentinel, i.e. a statement whose
+            // expression slot indexes nothing.
+            leave_depth();
+            status_ = TemplateStatus::kUnsupportedExpression;
             return kNoTemplateExpr;
         }
         const std::uint32_t alternative = parse_expression();
@@ -459,7 +480,14 @@ private:
         if (status_ != TemplateStatus::kOk) {
             return kNoTemplateExpr;
         }
-        if (match_word("not") && match_word("in")) {
+        if (match_word("not")) {
+            if (!match_word("in")) {
+                // A `not` after an operand is only ever the start of `not in`;
+                // the prefix operator is handled one level up. Consuming it here
+                // and falling through would drop it and report kOk.
+                status_ = TemplateStatus::kUnsupportedExpression;
+                return kNoTemplateExpr;
+            }
             const std::uint32_t right = parse_concat();
             if (status_ != TemplateStatus::kOk) {
                 return kNoTemplateExpr;
@@ -584,7 +612,14 @@ private:
                         status_ = TemplateStatus::kUnsupportedFilter;
                         return kNoTemplateExpr;
                     }
+                    // A filter argument is a whole expression, so it descends the
+                    // same ceiling as every other descent: without it a chain of
+                    // nested filter arguments recurses past limits_.depth.
+                    if (!enter_depth()) {
+                        return kNoTemplateExpr;
+                    }
                     const std::uint32_t argument = parse_expression();
+                    leave_depth();
                     if (status_ != TemplateStatus::kOk) {
                         return kNoTemplateExpr;
                     }
@@ -609,9 +644,20 @@ private:
     std::uint32_t parse_postfix() {
         std::uint32_t node = parse_primary();
         while (status_ == TemplateStatus::kOk) {
+            // Whitespace is not significant between the tokens of an expression,
+            // so `messages [0]` and `m . content` mean the same as `messages[0]`
+            // and `m.content`, the way `+` and `|` already do.
+            skip_space();
             if (peek() == '[') {
                 ++pos_;
+                // The key is a whole expression, so it descends the same ceiling
+                // as the other descents; without it `a[a[a[...]]]` recurses past
+                // limits_.depth and ends in a stack overflow instead of kTooDeep.
+                if (!enter_depth()) {
+                    return kNoTemplateExpr;
+                }
                 const std::uint32_t key = parse_expression();
+                leave_depth();
                 if (status_ != TemplateStatus::kOk) {
                     return kNoTemplateExpr;
                 }
@@ -626,8 +672,18 @@ private:
                 node = binary(node, key, TemplateBinOp::kEqual, TemplateExprKind::kSubscript);
                 continue;
             }
-            if (peek() == '.' && is_ident_start(peek(1))) {
-                ++pos_;
+            if (peek() == '.') {
+                // Only a whole attribute name follows the dot. The cursor is left
+                // before the dot when nothing does, so a dangling `a.` is reported
+                // as trailing content instead of being dropped.
+                std::size_t name_begin = pos_ + 1;
+                while (name_begin < body_.size() && is_ascii_space(body_[name_begin])) {
+                    ++name_begin;
+                }
+                if (name_begin >= body_.size() || !is_ident_start(body_[name_begin])) {
+                    break;
+                }
+                pos_ = name_begin;
                 const std::string_view name = read_word();
                 skip_space();
                 if (peek() == '(') {
@@ -976,16 +1032,19 @@ public:
                 break;
             }
             if (tag.opener == 0) {
-                emit_text(text_begin, source_.size(), strip_next);
+                // No tag follows, so only the previous tag's hyphen applies.
+                emit_text(text_begin, source_.size(), strip_next, false);
                 break;
             }
 
-            emit_text(text_begin, tag.begin, strip_next);
+            // Both hyphens of this tag apply to the literal run that ends at it,
+            // and they are applied before the run is pushed. Rewriting the last
+            // pushed statement instead would corrupt the AST whenever that
+            // statement belongs to an already-closed block body, which is what
+            // `{% if x %} {% endif %}{{- bos }}` does.
+            emit_text(text_begin, tag.begin, strip_next, tag.strip_before);
             pos = tag.end;
             text_begin = tag.end;
-            if (tag.strip_before) {
-                trim_last_text();
-            }
             if (tag.opener == '#') {
                 // A comment emits nothing and binds nothing, so it leaves no
                 // trace in the AST at all.
@@ -1007,10 +1066,16 @@ public:
     }
 
 private:
-    void emit_text(std::size_t begin, std::size_t end, bool strip_next) {
+    // `strip_start` is the previous tag's closing hyphen and `strip_end` is this
+    // tag's opening hyphen, so both ends of the run between them are trimmed here.
+    // A run that trims away leaves no statement behind rather than an empty one.
+    void emit_text(std::size_t begin, std::size_t end, bool strip_start, bool strip_end) {
         std::string_view text = source_.substr(begin, end - begin);
-        if (strip_next) {
+        if (strip_start) {
             text = trim_start(text);
+        }
+        if (strip_end) {
+            text = trim_end(text);
         }
         if (text.empty()) {
             return;
@@ -1020,22 +1085,6 @@ private:
         statement.text = text;
         if (push_statement(std::move(statement)) != TemplateStatus::kOk) {
             return;
-        }
-    }
-
-    // `{%- ... %}` trims what precedes the tag, which is the last emitted text
-    // statement. An empty text statement is dropped rather than kept as a no-op.
-    void trim_last_text() {
-        if (out_.statements.empty()) {
-            return;
-        }
-        TemplateStatement& last = out_.statements.back();
-        if (last.kind != TemplateStmtKind::kText) {
-            return;
-        }
-        last.text = trim_end(last.text);
-        if (last.text.empty()) {
-            out_.statements.pop_back();
         }
     }
 
@@ -1085,14 +1134,26 @@ private:
         if (keyword == "for") {
             return open_for(rest);
         }
-        if (keyword == "elif" || keyword == "else") {
-            return extend_if(rest, keyword == "else");
+        if (keyword == "elif") {
+            return extend_if(rest, false);
         }
-        if (keyword == "endif") {
-            return close_block(TemplateStmtKind::kIf);
+        if (keyword == "else") {
+            // The subset's `{% else %}` takes no condition, so anything after it is
+            // trailing content. Reading it would silently turn `{% else if cond %}`
+            // into a branch that always runs.
+            if (!rest.empty()) {
+                status_ = TemplateStatus::kUnsupportedExpression;
+                return status_;
+            }
+            return extend_if(rest, true);
         }
-        if (keyword == "endfor") {
-            return close_block(TemplateStmtKind::kFor);
+        if (keyword == "endif" || keyword == "endfor") {
+            if (!rest.empty()) {
+                status_ = TemplateStatus::kUnsupportedExpression;
+                return status_;
+            }
+            return close_block(
+                keyword == "endif" ? TemplateStmtKind::kIf : TemplateStmtKind::kFor);
         }
         // Everything the spec lists as unsupported -- macro, call, include,
         // import, extends, block, set, filter, with, raw, autoescape, namespace,
@@ -1209,6 +1270,12 @@ private:
         const std::size_t index = blocks_.back().statement;
         TemplateStatement& statement = out_.statements[index];
         TemplateBranch& current = statement.branches.back();
+        if (current.condition == kNoTemplateExpr) {
+            // The last branch is the unconditional `{% else %}`, so an `{% elif %}`
+            // or a second `{% else %}` after it could never be taken.
+            status_ = TemplateStatus::kUnexpectedStatement;
+            return status_;
+        }
         const std::uint32_t body_begin = static_cast<std::uint32_t>(out_.statements.size());
         current.body_count = body_begin - current.body_begin;
         statement.branches.push_back(TemplateBranch{condition, body_begin, 0});
