@@ -50,6 +50,7 @@ jobs:
       deny: ${{ steps.filter.outputs.deny }}
       engine: ${{ steps.filter.outputs.engine }}
       codegen: ${{ steps.filter.outputs.codegen }}
+      conformance: ${{ steps.filter.outputs.conformance }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,9 +65,13 @@ jobs:
           # unreachable base (force-push) => conservative: run every gate.
           # Capture the diff first: a `git diff | filter` pipe would hide a
           # git failure behind the filter's exit code and skip all gates.
-          if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! diff_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"; then
+          # --no-renames matters for the path filters: with rename detection
+          # on, a moved file is reported by its destination only, so moving
+          # docs/references/ out of the way would drop the conformance gate
+          # without the gate ever seeing that the input changed.
+          if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! diff_files="$(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"; then
             echo "::notice::No usable diff base; running all gates."
-            for area in rust deny engine codegen; do echo "$area=true" >> "$GITHUB_OUTPUT"; done
+            for area in rust deny engine codegen conformance; do echo "$area=true" >> "$GITHUB_OUTPUT"; done
           else
             printf '%s\n' "$diff_files" | bash scripts/ci_paths.sh ci
           fi
@@ -223,6 +228,25 @@ jobs:
         run: python3 scripts/check_runbooks.py
       - name: Schema matrix validator (PR-008, RT-COMP-001/RT-OP-001)
         run: python3 scripts/validate_matrix.py
+
+  conformance:
+    name: Conformance vectors
+    needs: changes
+    if: needs.changes.outputs.conformance == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pyyaml
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip
+          python3 -m pip install --break-system-packages pyyaml
+      - name: Run the conformance corpus
+        # REF-008 / A-5 / design §14.2. The runner fails closed: a corpus that
+        # is missing, empty, malformed, unlicensed, or names a suite with no
+        # implementation exits non-zero rather than reporting a green build.
+        # --self-test additionally proves the runner refuses unusable corpora.
+        run: python3 tests/conformance/run_conformance.py --self-test
 
   certified-runner:
     name: Certified RTX 3090 evidence (skeleton)

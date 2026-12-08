@@ -43,7 +43,9 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           # Conservative fallback (no/unreachable diff base): run all gates.
-          if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! diff_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"; then
+          # --no-renames keeps a moved file visible under its old path too; see
+          # ci.yml, where the same omission would skip a path-gated job.
+          if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! diff_files="$(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"; then
             echo "::notice::No usable diff base; running all gates."
             echo "docs=true" >> "$GITHUB_OUTPUT"
           else
