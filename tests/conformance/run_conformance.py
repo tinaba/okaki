@@ -18,8 +18,8 @@ Fail-closed rules:
 
   - a missing or empty `vectors/` directory is an error, so the CI job cannot
     go green by having nothing to run
-  - a vector file that does not parse, that repeats a mapping key, or that
-    carries a field the runner does not know, is an error
+  - a vector file that does not parse, that repeats a mapping key or a merge
+    key, or that carries a field the runner does not know, is an error
   - a vector without provenance, licence, or reference record is an error
     (A-5: no unlicensed or unattributed vector may gate a component)
   - a licence outside the allowlist is an error
@@ -141,6 +141,9 @@ class VectorFailure(NamedTuple):
 # --- validation -------------------------------------------------------------
 
 
+MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
 class StrictSafeLoader(yaml.SafeLoader):
     """SafeLoader that refuses a mapping repeating a key.
 
@@ -151,19 +154,54 @@ class StrictSafeLoader(yaml.SafeLoader):
     parse time instead of quietly overwriting a check. Every document the
     harness reads goes through this loader.
 
-    The merge key is not a key. `<<` names a mapping to inherit, the merge tag
-    has no scalar constructor, and constructing it would fail with "could not
-    determine a constructor for the tag 'tag:yaml.org,2002:merge'" on a
-    document the standard safe loader reads. Such a pair is skipped here and
-    left to `SafeConstructor.construct_mapping`, which expands it first. The
-    mapping's own keys are still checked, so a field it declares itself is not
-    mistaken for a repeat of what it inherits.
+    The check runs over each mapping in its **original** form, and over each
+    node exactly once. `SafeConstructor.flatten_mapping` splices a merge
+    source's pairs into the mapping that merges it, in place, so a source that
+    is merged somewhere else ends up holding inherited keys beside the ones it
+    declares; scanning it again would read an override as a repeat and reject a
+    corpus written correctly. Checking before the splice happens, and keeping
+    every node already checked, separates the two:
+
+      - a mapping that declares one key twice is refused, and so is a repeat
+        hidden inside a mapping a `<<` reaches, which would drop an assertion
+        the same way;
+      - a mapping merged into two places, or merged and then aliased directly,
+        is refused nowhere, because it declares nothing twice;
+      - a second `<<` on one mapping is refused: PyYAML expands the merge keys
+        in order and the last source wins, so a repeated merge would settle a
+        verdict out of sight.
+
+    Several sources under a single `<<` stay allowed; that is the documented
+    way to inherit from more than one mapping.
     """
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Nodes, not their `id()`s: splicing a merge source drops the last
+        # reference to it, and a recycled address would then read as a node
+        # that has already been checked and skip it.
+        self.checked: set = set()
+
     def construct_mapping(self, node: Any, deep: bool = False) -> dict:
+        self.check_declared(node, deep=deep)
+        return super().construct_mapping(node, deep=deep)
+
+    def check_declared(self, node: Any, deep: bool) -> None:
+        """Refuse a repeated key or a second merge key in what a mapping declares."""
+        if node in self.checked:
+            return
+        self.checked.add(node)
         seen: set = set()
-        for key_node, _value_node in node.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
+        merged = False
+        for key_node, value_node in node.value:
+            if key_node.tag == MERGE_TAG:
+                if merged:
+                    raise ConstructorError(
+                        "while constructing a mapping", node.start_mark,
+                        "found a second merge key", key_node.start_mark,
+                    )
+                merged = True
+                self.check_merge_source(value_node, deep=deep)
                 continue
             key = self.construct_object(key_node, deep=deep)
             if key in seen:
@@ -172,7 +210,20 @@ class StrictSafeLoader(yaml.SafeLoader):
                     f"found duplicate key {key!r}", key_node.start_mark,
                 )
             seen.add(key)
-        return super().construct_mapping(node, deep=deep)
+
+    def check_merge_source(self, value_node: Any, deep: bool) -> None:
+        """Check what a `<<` reaches, so a merge cannot hide a repeated key."""
+        if isinstance(value_node, yaml.SequenceNode):
+            sources: list = list(value_node.value)
+        else:
+            sources = [value_node]
+        for source in sources:
+            if not isinstance(source, yaml.MappingNode):
+                raise ConstructorError(
+                    "while constructing a mapping", value_node.start_mark,
+                    "expected a mapping for merging", source.start_mark,
+                )
+            self.check_declared(source, deep=deep)
 
 
 def load_yaml(handle: Any) -> Any:
@@ -341,24 +392,49 @@ def load_corpus(root: str) -> tuple[list[tuple[str, Any]], list[Finding]]:
     return documents, findings
 
 
+def synthetic_root(tmp: str, name: str, with_vectors: bool) -> str:
+    """A throwaway repository root the runner accepts as `--root`.
+
+    `--root` names a repository root, not a directory holding vectors, so the
+    layout has to be complete or the runner looks for its corpus one level too
+    deep. Validation also always reads an error registry, so every synthetic
+    root carries the shipped one: without it a corpus is refused for a reason
+    that has nothing to do with the rule the case is named after.
+    """
+    root = os.path.join(tmp, name)
+    if with_vectors:
+        os.makedirs(os.path.join(root, "tests", "conformance", "vectors"), exist_ok=True)
+    os.makedirs(os.path.join(root, "schema"), exist_ok=True)
+    shutil.copyfile(
+        os.path.join(REPO, "schema", "errors.yaml"),
+        os.path.join(root, "schema", "errors.yaml"),
+    )
+    return root
+
+
 def harness_selftest(root: str) -> int:
     """Prove the runner refuses a corpus it cannot trust, and accepts one it can.
 
     The vector-file self-test covers document-level rules. These cover the ones
     a vector fragment cannot express: a corpus that is not there at all, a file
-    that is not valid YAML, and a file whose YAML is valid but whose repeated
-    key would silently drop an assertion. The accepted case is the mirror image
+    that is not valid YAML, and files whose YAML is valid but whose merge keys
+    would settle a verdict out of sight. The accepted case is the mirror image
     and guards the other direction - a loader written to be strict about a
     corpus must still read the YAML the corpus is written in.
     """
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
+        # Each case names the finding the runner has to report. The exit code on
+        # its own is not enough: a corpus refused for an unrelated reason - a
+        # directory the case never created, a registry it never copied - is also
+        # non-zero, and the case then proves nothing about its own rule.
         cases = {
-            "an absent vector directory": None,
-            "an unparseable vector file": "schema_version: 1\n  suite: selftest\n",
+            "an absent vector directory": (None, "empty-vector-directory"),
+            "an unparseable vector file": (
+                "schema_version: 1\n  suite: selftest\n", "unparseable"),
             # Valid YAML, and `reject` is what the runner would keep without a
             # strict loader. It must be refused, not read as an accept.
-            "a vector file with a repeated key": (
+            "a vector file with a repeated key": ((
                 "schema_version: 1\n"
                 "suite: selftest\n"
                 "provenance:\n"
@@ -372,34 +448,72 @@ def harness_selftest(root: str) -> int:
                 "    expect:\n"
                 "      verdict: reject\n"
                 "      verdict: accept\n"
-            ),
+            ), "unparseable"),
+            # The same repeat, hidden where PyYAML copies pairs instead of
+            # constructing them: the merge source never reaches
+            # `construct_mapping`, so only checking the original nodes catches
+            # it. Without that, `reject` runs, the declared `accept` never
+            # does, and the corpus reports green.
+            "a repeated key inside a merge source": ((
+                "schema_version: 1\n"
+                "suite: selftest\n"
+                "provenance:\n"
+                "  source: okaki\n"
+                "  licence: MIT\n"
+                "  reference_record: selftest\n"
+                "vectors:\n"
+                "  - id: repeated-in-merge\n"
+                "    description: a verdict declared twice inside the merged mapping\n"
+                "    input: {}\n"
+                "    expect:\n"
+                "      <<: {verdict: accept, verdict: reject}\n"
+                "      reason: bad-schema-version\n"
+            ), "unparseable"),
+            # PyYAML expands several merge keys in order and lets the last
+            # source win, so a second `<<` settles a verdict out of sight.
+            "a vector file merged twice": ((
+                "schema_version: 1\n"
+                "suite: selftest\n"
+                "provenance:\n"
+                "  source: okaki\n"
+                "  licence: MIT\n"
+                "  reference_record: selftest\n"
+                "vectors:\n"
+                "  - id: merged-twice\n"
+                "    description: one mapping merged twice\n"
+                "    input: {}\n"
+                "    expect:\n"
+                "      <<: {verdict: accept}\n"
+                "      <<: {verdict: reject}\n"
+                "      reason: bad-schema-version\n"
+            ), "unparseable"),
         }
-        for label, body in cases.items():
-            corpus = os.path.join(tmp, "corpus", "tests", "conformance")
+        for index, (label, (body, reason)) in enumerate(cases.items()):
+            root = synthetic_root(tmp, f"case{index}", body is not None)
             if body is not None:
-                os.makedirs(os.path.join(corpus, "vectors"), exist_ok=True)
-                with open(os.path.join(corpus, "vectors", "broken.yaml"), "w", encoding="utf-8") as handle:
+                with open(
+                    os.path.join(root, "tests", "conformance", "vectors", "broken.yaml"),
+                    "w", encoding="utf-8",
+                ) as handle:
                     handle.write(body)
-            code = subprocess.call(
-                [sys.executable, SCRIPT, "--root", corpus],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            completed = subprocess.run(
+                [sys.executable, SCRIPT, "--root", root], capture_output=True, text=True,
             )
-            if code == 0:
+            output = (completed.stdout + completed.stderr).strip()
+            if completed.returncode == 0:
                 print(f"FAIL self-test: {label} exited 0", file=sys.stderr)
                 failures += 1
+            elif reason not in output:
+                print(f"FAIL self-test: {label} was refused for the wrong reason: "
+                      f"expected {reason}, runner said {output}", file=sys.stderr)
+                failures += 1
 
-        # A corpus that inherits a vector through a `<<` merge has to run. The
-        # second vector declares no `input` or `expect` of its own; the merge
-        # key is not a repeat of them, and refusing it would reject valid YAML.
-        accepted = os.path.join(tmp, "accepted")
-        os.makedirs(os.path.join(accepted, "tests", "conformance", "vectors"), exist_ok=True)
-        # The synthetic root has no error registry, and validation always reads
-        # one, so it borrows the shipped registry.
-        os.makedirs(os.path.join(accepted, "schema"), exist_ok=True)
-        shutil.copyfile(
-            os.path.join(REPO, "schema", "errors.yaml"),
-            os.path.join(accepted, "schema", "errors.yaml"),
-        )
+        # A corpus that inherits a vector through a `<<` merge has to run, and
+        # so does one that merges a mapping under an anchor and then reuses that
+        # mapping directly. Flattening leaves the source holding inherited keys
+        # beside its own, so rescanning it would read the override of `reason`
+        # as a repeat and refuse a corpus that asserts three verdicts correctly.
+        accepted = synthetic_root(tmp, "accepted", with_vectors=True)
         with open(
             os.path.join(accepted, "tests", "conformance", "vectors", "merged.yaml"),
             "w", encoding="utf-8",
@@ -421,14 +535,31 @@ def harness_selftest(root: str) -> int:
                 "      reason: bad-schema-version\n"
                 "  - <<: *base\n"
                 "    id: merge-inheritor\n"
+                "  - id: anchored-expect\n"
+                "    description: the mapping a later vector merges and reuses\n"
+                "    input: {}\n"
+                "    expect: &anchored\n"
+                "      verdict: reject\n"
+                "      reason: bad-schema-version\n"
+                "  - id: merge-and-override\n"
+                "    description: merges the anchored mapping and overrides a reason\n"
+                "    input: {}\n"
+                "    expect:\n"
+                "      <<: &derived\n"
+                "        <<: *anchored\n"
+                "        reason: empty-vector-set\n"
+                "  - id: reuse-merged-source\n"
+                "    description: reuses the merged mapping directly\n"
+                "    input: {}\n"
+                "    expect: *derived\n"
             )
-        code = subprocess.call(
-            [sys.executable, SCRIPT, "--root", accepted],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        completed = subprocess.run(
+            [sys.executable, SCRIPT, "--root", accepted], capture_output=True, text=True,
         )
-        if code != 0:
+        if completed.returncode != 0:
+            output = (completed.stdout + completed.stderr).strip()
             print("FAIL self-test: a corpus inheriting a vector through a merge key "
-                  "did not run", file=sys.stderr)
+                  f"did not run: {output}", file=sys.stderr)
             failures += 1
     if failures:
         return failures
