@@ -58,50 +58,62 @@ enum class FieldPresence : std::uint8_t {
 // The typed summary of one model file. Every borrowed view points into the
 // input buffer the reader parsed, so `entries` and the caller's `GgufValueStore`
 // must outlive it.
+//
+// Fields are grouped by width — the borrowed views, then the counts, then the
+// 32-bit scalars, then the one-byte presence flags — rather than pairing each
+// value with its own presence. Pairing leaves a padding run inside every pair,
+// and the engine's clang-tidy gate treats excess padding as an error
+// (`performance.*`); grouping removes all internal padding, and the per-field
+// comments below still record which GGUF key each field reports.
 struct GgufModelSummary {
-    // --- general.* ---
+    // --- borrowed views (16 bytes each) ---
 
     // `general.architecture`: the model's architecture identifier.
     std::string_view architecture;
-    FieldPresence architecture_presence = FieldPresence::kAbsent;
-
-    // `general.quantization_version`: the quantization format version. Absent in
-    // an unquantized file; reported raw, never interpreted here.
-    std::uint32_t quantization_version = 0;
-    FieldPresence quantization_version_presence = FieldPresence::kAbsent;
-
-    // `general.file_type`: the enumerated type of the majority of the tensors.
-    // Optional, and inferred elsewhere; reported raw here.
-    std::uint32_t file_type = 0;
-    FieldPresence file_type_presence = FieldPresence::kAbsent;
-
-    // --- tokenizer.* ---
 
     // `tokenizer.ggml.model`: the embedded-vocabulary tokenizer family.
     std::string_view tokenizer_model;
-    FieldPresence tokenizer_model_presence = FieldPresence::kAbsent;
-
-    // Element count of `tokenizer.ggml.tokens`, which is the vocabulary size.
-    // The strings themselves are left to the tokenizer load (PR-025b).
-    std::uint64_t vocabulary_size = 0;
-    FieldPresence vocabulary_size_presence = FieldPresence::kAbsent;
-
-    // Element count of `tokenizer.ggml.merges`. Absent means the vocabulary is
-    // treated as atomic, which is a fact the tokenizer needs and so is reported.
-    std::uint64_t merge_count = 0;
-    FieldPresence merge_count_presence = FieldPresence::kAbsent;
-
-    // `tokenizer.ggml.bos_token_id` and `tokenizer.ggml.eos_token_id`.
-    std::uint32_t bos_token_id = 0;
-    FieldPresence bos_token_id_presence = FieldPresence::kAbsent;
-    std::uint32_t eos_token_id = 0;
-    FieldPresence eos_token_id_presence = FieldPresence::kAbsent;
 
     // `tokenizer.chat_template`, verbatim. Hashing and subset validation belong
     // to PR-026c; nothing here normalises or rewrites the template, so the
     // digest taken later is over exactly the bytes the model declared.
     std::string_view chat_template;
+
+    // --- counts (8 bytes each) ---
+
+    // Element count of `tokenizer.ggml.tokens`, which is the vocabulary size.
+    // The strings themselves are left to the tokenizer load (PR-025b).
+    std::uint64_t vocabulary_size = 0;
+
+    // Element count of `tokenizer.ggml.merges`. Absent means the vocabulary is
+    // treated as atomic, which is a fact the tokenizer needs and so is reported.
+    std::uint64_t merge_count = 0;
+
+    // --- scalars (4 bytes) ---
+
+    // `general.quantization_version`: the quantization format version. Absent in
+    // an unquantized file; reported raw, never interpreted here.
+    std::uint32_t quantization_version = 0;
+
+    // `general.file_type`: the enumerated type of the majority of the tensors.
+    // Optional, and inferred elsewhere; reported raw here.
+    std::uint32_t file_type = 0;
+
+    // `tokenizer.ggml.bos_token_id` and `tokenizer.ggml.eos_token_id`.
+    std::uint32_t bos_token_id = 0;
+    std::uint32_t eos_token_id = 0;
+
+    // --- presence of each field above ---
+
+    FieldPresence architecture_presence = FieldPresence::kAbsent;
+    FieldPresence tokenizer_model_presence = FieldPresence::kAbsent;
     FieldPresence chat_template_presence = FieldPresence::kAbsent;
+    FieldPresence vocabulary_size_presence = FieldPresence::kAbsent;
+    FieldPresence merge_count_presence = FieldPresence::kAbsent;
+    FieldPresence quantization_version_presence = FieldPresence::kAbsent;
+    FieldPresence file_type_presence = FieldPresence::kAbsent;
+    FieldPresence bos_token_id_presence = FieldPresence::kAbsent;
+    FieldPresence eos_token_id_presence = FieldPresence::kAbsent;
 };
 
 // Extracts `GgufModelSummary` from an already-parsed metadata block.

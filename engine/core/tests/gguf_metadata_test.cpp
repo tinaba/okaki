@@ -82,7 +82,8 @@ private:
 void write_header(Fixture& f, std::uint64_t kvs) {
     f.u32(okaki::loader::kGgufMagic);
     f.u32(kSupportedGgufVersion);
-    f.u64(/*tensors=*/0);
+    // No tensors: this extraction never reads tensor data.
+    f.u64(/*value=*/0);
     f.u64(kvs);
 }
 
