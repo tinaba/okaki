@@ -88,7 +88,9 @@ These exist so a broken corpus cannot present as a green build:
   declares itself overrides what it inherits, which is the merge's documented
   precedence rather than a dropped assertion. Merging the same mapping into two
   places, or merging it and then aliasing it directly, stays allowed, because
-  nothing there declares a key twice.
+  nothing there declares a key twice. A repeat counts across spellings: a plain
+  `=` is the same key as `"="`, which PyYAML only shows once it has retagged the
+  plain form.
 - a mapping merged twice. PyYAML expands several merge keys in order and lets the
   last source win, so the second `<<` would settle a verdict out of sight.
 - a `<<` that does not reach a mapping.
@@ -101,14 +103,17 @@ These exist so a broken corpus cannot present as a green build:
 - a negative vector whose `code` is not registered in `schema/errors.yaml`.
 - a suite that is known but not implemented — an error, never a skip.
 
-`--self-test` adds six cases a YAML fragment cannot express. Five must be
+`--self-test` adds seven cases a YAML fragment cannot express. Six must be
 refused, each for the finding it is named after: a corpus with no `vectors/`
 directory, a file that is not valid YAML, a file that is valid YAML but repeats a
-key, a file that repeats a key inside the mapping a `<<` reaches, and a file that
-merges one mapping twice. The sixth must run: a corpus whose second vector
+key, a file that repeats a key inside the mapping a `<<` reaches, a file that
+merges one mapping twice, and a file that spells one key two ways, once as a
+plain `=` and once as `"="`. The seventh must run: a corpus whose second vector
 inherits its `input` and `expect` from the first through a `<<` merge, and whose
 later vectors merge an anchored mapping, override one of its fields, and then
-reuse that merged mapping directly.
+reuse that merged mapping directly. The mapping the second vector inherits from
+carries a plain `=` key, so the accepted corpus exercises the same retagging the
+sixth case checks from the other side.
 
 ## Suite registry
 

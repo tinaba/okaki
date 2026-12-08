@@ -142,6 +142,8 @@ class VectorFailure(NamedTuple):
 
 
 MERGE_TAG = "tag:yaml.org,2002:merge"
+VALUE_TAG = "tag:yaml.org,2002:value"
+STR_TAG = "tag:yaml.org,2002:str"
 
 
 class StrictSafeLoader(yaml.SafeLoader):
@@ -170,6 +172,12 @@ class StrictSafeLoader(yaml.SafeLoader):
       - a second `<<` on one mapping is refused: PyYAML expands the merge keys
         in order and the last source wins, so a repeated merge would settle a
         verdict out of sight.
+
+    Checking before the splice also means checking keys PyYAML has not finished
+    resolving, so a plain `=` key - which resolves to the value tag, a tag with
+    no constructor of its own - is retagged to a string here the same way
+    `flatten_mapping` retags it there. Two spellings of the same key then
+    compare equal, which is what makes `=: 1` beside `"=": 2` a duplicate.
 
     Several sources under a single `<<` stay allowed; that is the documented
     way to inherit from more than one mapping.
@@ -203,6 +211,15 @@ class StrictSafeLoader(yaml.SafeLoader):
                 merged = True
                 self.check_merge_source(value_node, deep=deep)
                 continue
+            if key_node.tag == VALUE_TAG:
+                # A plain `=` key resolves to YAML's value tag, which has no
+                # constructor of its own; `SafeConstructor.flatten_mapping`
+                # retags it to a string while it splices. This check runs
+                # first, so it retags too. Without that a corpus carrying an
+                # unquoted `=` key is refused for a tag it cannot construct,
+                # and an unquoted `=` beside a quoted `"="` reads as two keys
+                # instead of the duplicate it is.
+                key_node.tag = STR_TAG
             key = self.construct_object(key_node, deep=deep)
             if key in seen:
                 raise ConstructorError(
@@ -487,6 +504,28 @@ def harness_selftest(root: str) -> int:
                 "      <<: {verdict: reject}\n"
                 "      reason: bad-schema-version\n"
             ), "unparseable"),
+            # The two spellings of one key, which PyYAML only makes equal while
+            # it flattens. Comparing the unresolved keys would read them as
+            # different keys and let the second silently replace the first. This
+            # case names the duplicate rather than the finding token, because
+            # refusing the file for any parse error would not show the rule
+            # fired: an unresolved `=` key is refused too.
+            "a value-tagged key spelled twice": ((
+                "schema_version: 1\n"
+                "suite: selftest\n"
+                "provenance:\n"
+                "  source: okaki\n"
+                "  licence: MIT\n"
+                "  reference_record: selftest\n"
+                "vectors:\n"
+                "  - id: value-key-twice\n"
+                "    description: an unquoted `=` key beside a quoted one\n"
+                "    input:\n"
+                "      payload: {=: 1, \"=\": 2}\n"
+                "    expect:\n"
+                "      verdict: reject\n"
+                "      reason: bad-schema-version\n"
+            ), "found duplicate key"),
         }
         for index, (label, (body, reason)) in enumerate(cases.items()):
             root = synthetic_root(tmp, f"case{index}", body is not None)
@@ -513,6 +552,8 @@ def harness_selftest(root: str) -> int:
         # mapping directly. Flattening leaves the source holding inherited keys
         # beside its own, so rescanning it would read the override of `reason`
         # as a repeat and refuse a corpus that asserts three verdicts correctly.
+        # The inherited vector also carries an unquoted `=` key, which a check
+        # that runs before flattening has to resolve the way PyYAML does.
         accepted = synthetic_root(tmp, "accepted", with_vectors=True)
         with open(
             os.path.join(accepted, "tests", "conformance", "vectors", "merged.yaml"),
@@ -529,7 +570,8 @@ def harness_selftest(root: str) -> int:
                 "  - &base\n"
                 "    id: merge-source\n"
                 "    description: the vector the next one inherits from\n"
-                "    input: {}\n"
+                "    input:\n"
+                "      payload: {=: 1}\n"
                 "    expect:\n"
                 "      verdict: reject\n"
                 "      reason: bad-schema-version\n"
