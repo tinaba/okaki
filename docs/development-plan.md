@@ -363,7 +363,7 @@ twice consecutively (flake control).
 | PR-090 | Release manifest + evidence bundle: requirement results, acceptance results, raw perf/endurance data, matrix revisions, known limitations, owner/reviewer/retention | REL-001..006, AC-018 |
 | PR-091 | RC tag + certification checklist: map each requirement §23-style condition to artifact digests; no P0 placeholder, no override in evidence | REL-005, DOC-004 |
 
-**Exit criteria:** independent evidence walk-through by PSE and TF finds no missing P0 artifact;
+**Exit criteria:** independent evidence walk-through by PSE and SA finds no missing P0 artifact;
 v0.1.0 tagged with the manifest digest.
 
 ## 5. Pull-Request Policy
@@ -389,15 +389,16 @@ v0.1.0 tagged with the manifest digest.
 | Role | Responsibility in this plan |
 |---|---|
 | **Project Manager (PjM)** — author | Owns schedule, milestone gates, scope control, risk register, and escalation. Issues weekly progress reports against §8. |
-| **Technical Fellow** | Reviews **overall progress validity**: milestone ordering, dependency integrity, critical-path risk, architecture drift between design v0.0.3 and merged reality. Signs off each milestone gate; may reorder milestones or demand a design amendment. |
+| **Software Architect** | Reviews **overall progress validity**: milestone ordering, dependency integrity, critical-path risk, architecture drift between design v0.0.3 and merged reality. Signs off each milestone gate; may reorder milestones or demand a design amendment. Named sign-off owner; the evidence it reviews and its handoff to PjM are defined in `.github/skills/software-architect/SKILL.md`. |
 | **Principal Software Engineer** | Reviews **implementation and technical validity**: every PR is reviewed by or adjudicated by the PSE (per pr-workflow, role review is advisory, CI is authoritative — but a PSE veto blocks merge). Owns design-traceability and adjudicates deviations, OD resolutions, and any requirement-impact question before it reaches requirements. |
 | **Escalation Engineer (support-engineer role)** | **Technical support to the two reviewers**: assists PR reviews on failure paths, restart/quarantine behavior, diagnostic-bundle and runbook surfaces; supplies fault-injection scenarios for M2/M5/M6/M13 test suites; runs supportability walk-throughs at M9, M12, and before RC. Does not gate merges independently. |
 
-Gate sequence per milestone: PRs merge under PSE review → milestone exit review: TF checks
+Gate sequence per milestone: PRs merge under PSE review → milestone exit review: SA checks
 progress validity, PSE checks technical completeness, EE presents supportability walk-through →
-PjM records exit (or hold) in this plan's change history. Design gaps found during execution
-are raised to the PSE, who routes them to a design PR (new OD-n or design revision) — never
-silently absorbed into code.
+PjM records exit (or hold) in this plan's change history. A change-history record must state the
+SA progress-validity result; an exit cannot be recorded while that result is missing. Design gaps
+found during execution are raised to the PSE, who routes them to a design PR (new OD-n or design
+revision) — never silently absorbed into code.
 
 ## 7. Critical Path and Parallelism
 
@@ -412,7 +413,7 @@ milestones archived raw data as they went (required), M14 is short.
 - Indicative cadence per milestone at a steady state of 2–4 PRs/week/track: M0 2 weeks,
   M1 2, M2 3, M3 3, M4 3, M5 4, M6 3, M7 3, M8 3, M9 2, M10 3, M11 2, M12 2, M13 4,
   M14 2 — **~37 weeks single-track, ~20–24 weeks with two parallel tracks**. Numbers are
-  planning anchors for the TF validity review, not commitments (A-4).
+  planning anchors for the SA validity review, not commitments (A-4).
 - Weekly PjM report: PRs merged/open/blocked, requirement-ID burn-down against requirements
   §20 verification families, risk register deltas, certified-runner status. All of these are
   read from Issues and Milestones (§11), not maintained separately.
@@ -422,7 +423,7 @@ milestones archived raw data as they went (required), M14 is short.
 
 | ID | Risk | Likelihood/impact | Mitigation (owner) |
 |---|---|---|---|
-| R-1 | Custom-kernel throughput misses NFR-P gates (§13.2 decode/TTFT/hybrid ≥8 tok/s) | High / blocks release | PR-043 spike from M5 start; tuning budget inside M13; TF re-validates gate feasibility at M5 exit before serving work scales (PSE) |
+| R-1 | Custom-kernel throughput misses NFR-P gates (§13.2 decode/TTFT/hybrid ≥8 tok/s) | High / blocks release | PR-043 spike from M5 start; tuning budget inside M13; SA re-validates gate feasibility at M5 exit before serving work scales (PSE) |
 | R-2 | Certified 3090 runner unavailable or flaky | Medium / blocks M13, M14 evidence | Provisioning starts M0; nightly smoke from M2; fingerprinting detects config drift (PjM) |
 | R-3 | Chat-template subset misses a certified model family late (TF-02 class) | Medium / rework | Seed template matrix data in PR-026c with broad family sampling; PM-visible fail-closed UX so misses are user-legible (PSE/PM) |
 | R-4 | Conformance-vector licensing stalls a component | Medium | REF-004…006 records land in PR-006 with alternates; vectors are gate-not-invent (A-5) (PjM) |
@@ -573,3 +574,18 @@ No document restates a task list that Issues do not carry.
   91-PR count are unchanged. `docs/requirements.md` is untouched — SEC-006 covers bounded
   resource use on untrusted input, and this is recorded as an interpretation via the OD entry,
   not a new requirement (issue #129).
+- 0.0.8 — Milestone sign-off owner assigned (process record): the `technical-fellow` skill was
+  removed while §6 still assigned progress-validity review and milestone sign-off to that role,
+  leaving PjM with no designated reviewer for the gate (issue #22). The role is now **Software
+  Architect**, which is the only surviving skill whose declared scope covers milestone ordering,
+  dependency integrity, critical-path risk and architecture drift; `cto` deliberately stops at
+  portfolio-level technology strategy and does not inherit the gate. §6's role table and gate
+  sequence, the M14 exit criterion in §4, the cadence note in §8 and risk R-1 in §9 now name SA
+  instead of TF. The gate itself is unchanged: same scope, same position in the sequence, same
+  authority to reorder milestones or demand a design amendment.
+  `.github/skills/software-architect/SKILL.md` gains the milestone sign-off section that defines
+  the evidence to review and the handoff back to PjM, and §6 now requires the change-history
+  record to state that result so an exit cannot be recorded without it. Finding IDs `TF-01`…`TF-05`
+  in `docs/design.md` and `docs/design-review.md`, and the historical entries above, are records
+  of what was said and are left as written. `docs/requirements.md` and `docs/design.md` are
+  untouched.
