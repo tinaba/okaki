@@ -589,3 +589,13 @@ No document restates a task list that Issues do not carry.
   in `docs/design.md` and `docs/design-review.md`, and the historical entries above, are records
   of what was said and are left as written. `docs/requirements.md` and `docs/design.md` are
   untouched.
+- 0.0.9 — Windows CUDA engine build verified on CI (cross-cutting close-out, issue #106): the M2
+  exit record above left one open item — that the Windows engine job had not been shown to
+  configure and build `engine/` with `-DOKAKI_BACKEND_CUDA=ON`. That job configures against the
+  vcpkg manifest toolchain and the Release-only `x64-windows-ci` overlay triplet, builds with
+  `--config Release`, runs `ctest -C Release`, and has passed on ordinary `engine/**` changes;
+  the `Engine clang-tidy gate` over the same tree stayed clean. `scripts/ci_paths.sh` gates it
+  on `^engine/|^proto/|^\.github/vcpkg-triplets/`, so a `proto/**` change pulls it in as well.
+  This closes the M2 exit open item and issue #106. It does **not** certify the RTX 3090 runtime
+  path: the CUDA seam is compiled and linked, while device evidence stays deferred to assumption
+  A-3 and PR-082. `docs/requirements.md` is untouched.
