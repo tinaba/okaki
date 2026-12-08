@@ -81,6 +81,9 @@ These exist so a broken corpus cannot present as a green build:
 
 - `vectors/` missing or empty — the job has nothing to run, so it fails.
 - a file that does not parse as YAML.
+- a file that repeats a mapping key. PyYAML would keep the last value and drop
+  the first, so a vector could declare a verdict twice and only the second one
+  would ever run.
 - missing or empty `provenance`, `source`, `licence`, or `reference_record`.
 - a licence outside the allowlist.
 - a `reference_record` with no matching file in `docs/references/`.
@@ -90,9 +93,9 @@ These exist so a broken corpus cannot present as a green build:
 - a negative vector whose `code` is not registered in `schema/errors.yaml`.
 - a suite that is known but not implemented — an error, never a skip.
 
-`--self-test` adds two cases a YAML fragment cannot express: a corpus with no
-`vectors/` directory, and a file that is not valid YAML. Both must exit
-non-zero.
+`--self-test` adds three cases a YAML fragment cannot express: a corpus with no
+`vectors/` directory, a file that is not valid YAML, and a file that is valid
+YAML but repeats a key. All three must exit non-zero.
 
 ## Suite registry
 

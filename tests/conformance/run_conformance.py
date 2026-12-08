@@ -18,8 +18,8 @@ Fail-closed rules:
 
   - a missing or empty `vectors/` directory is an error, so the CI job cannot
     go green by having nothing to run
-  - a vector file that does not parse, or that carries a field the runner
-    does not know, is an error
+  - a vector file that does not parse, that repeats a mapping key, or that
+    carries a field the runner does not know, is an error
   - a vector without provenance, licence, or reference record is an error
     (A-5: no unlicensed or unattributed vector may gate a component)
   - a licence outside the allowlist is an error
@@ -45,6 +45,7 @@ from typing import Any, NamedTuple
 
 try:
     import yaml
+    from yaml.constructor import ConstructorError
 except ImportError:  # pragma: no cover
     print("error: pyyaml is required (pip install pyyaml)", file=sys.stderr)
     sys.exit(2)
@@ -139,13 +140,42 @@ class VectorFailure(NamedTuple):
 # --- validation -------------------------------------------------------------
 
 
+class StrictSafeLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a mapping repeating a key.
+
+    PyYAML's default keeps the *last* of two identical keys, so a vector that
+    declares `verdict: reject` and then `verdict: accept` carries only the
+    second one and the first assertion never reaches the runner. A conformance
+    corpus has to be exact about what it asserts, so the repeat is refused at
+    parse time instead of quietly overwriting a check. Every document the
+    harness reads goes through this loader.
+    """
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict:
+        seen: set = set()
+        for key_node, _value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    f"found duplicate key {key!r}", key_node.start_mark,
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+def load_yaml(handle: Any) -> Any:
+    """Parse one document, refusing duplicate keys."""
+    return yaml.load(handle, Loader=StrictSafeLoader)
+
+
 def registered_codes(root: str) -> set[str]:
     """Every code in the error registry, read rather than duplicated."""
     path = os.path.join(root, "schema", "errors.yaml")
     try:
         with open(path, encoding="utf-8") as handle:
-            document = yaml.safe_load(handle)
-    except OSError as error:
+            document = load_yaml(handle)
+    except (OSError, yaml.YAMLError) as error:
         raise SystemExit(f"error: cannot read the error registry at {path}: {error}")
     return {entry["code"] for entry in document.get("errors", [])}
 
@@ -154,6 +184,12 @@ def check_provenance(provenance: Any, root: str) -> list[Finding]:
     if not isinstance(provenance, dict):
         return [Finding("missing-provenance", "provenance is missing or is not a mapping")]
     findings: list[Finding] = []
+    # Checked before the required fields: `licence` misspelled as `license`
+    # would otherwise read as a missing licence *and* leave the misspelled
+    # value unexamined, so a reader sees one symptom for two mistakes.
+    unknown = sorted(set(provenance) - set(PROVENANCE_FIELDS), key=repr)
+    if unknown:
+        findings.append(Finding("unknown-field", f"unknown provenance field(s) {unknown}"))
     for field in PROVENANCE_FIELDS:
         value = provenance.get(field)
         if not isinstance(value, str) or not value.strip():
@@ -288,7 +324,7 @@ def load_corpus(root: str) -> tuple[list[tuple[str, Any]], list[Finding]]:
     for name in names:
         try:
             with open(os.path.join(vector_dir, name), encoding="utf-8") as handle:
-                documents.append((name, yaml.safe_load(handle)))
+                documents.append((name, load_yaml(handle)))
         except yaml.YAMLError as error:
             findings.append(Finding("unparseable", f"{name}: {error}"))
     return documents, findings
@@ -297,15 +333,33 @@ def load_corpus(root: str) -> tuple[list[tuple[str, Any]], list[Finding]]:
 def harness_selftest(root: str) -> int:
     """Prove the runner refuses a corpus it cannot trust.
 
-    The vector-file self-test covers document-level rules. These two cover the
-    ones a YAML fragment cannot express: a corpus that is not there at all, and
-    a file that is not valid YAML.
+    The vector-file self-test covers document-level rules. These cover the ones
+    a vector fragment cannot express: a corpus that is not there at all, a file
+    that is not valid YAML, and a file whose YAML is valid but whose repeated
+    key would silently drop an assertion.
     """
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
         cases = {
             "an absent vector directory": None,
             "an unparseable vector file": "schema_version: 1\n  suite: selftest\n",
+            # Valid YAML, and `reject` is what the runner would keep without a
+            # strict loader. It must be refused, not read as an accept.
+            "a vector file with a repeated key": (
+                "schema_version: 1\n"
+                "suite: selftest\n"
+                "provenance:\n"
+                "  source: okaki\n"
+                "  licence: MIT\n"
+                "  reference_record: selftest\n"
+                "vectors:\n"
+                "  - id: repeated\n"
+                "    description: a verdict declared twice\n"
+                "    input: {}\n"
+                "    expect:\n"
+                "      verdict: reject\n"
+                "      verdict: accept\n"
+            ),
         }
         for label, body in cases.items():
             corpus = os.path.join(tmp, "corpus", "tests", "conformance")

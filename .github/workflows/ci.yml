@@ -47,7 +47,11 @@ jobs:
           # unreachable base (force-push) => conservative: run every gate.
           # Capture the diff first: a `git diff | filter` pipe would hide a
           # git failure behind the filter's exit code and skip all gates.
-          if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! diff_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"; then
+          # --no-renames matters for the path filters: with rename detection
+          # on, a moved file is reported by its destination only, so moving
+          # docs/references/ out of the way would drop the conformance gate
+          # without the gate ever seeing that the input changed.
+          if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! diff_files="$(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"; then
             echo "::notice::No usable diff base; running all gates."
             for area in rust deny engine codegen conformance; do echo "$area=true" >> "$GITHUB_OUTPUT"; done
           else
