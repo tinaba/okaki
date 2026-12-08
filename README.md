@@ -58,7 +58,7 @@ CUDA/cuBLASLt/NVML, using GGUF models and loopback-only exposure.
 
 - `apps/okakid/` — control-plane process scaffold
 - `apps/okakictl/` — administration CLI scaffold
-- `crates/` — shared Rust crates (`errors`, `api-types`, `config`, `proto`, `supervisor`)
+- `crates/` — shared Rust crates (`errors`, `api-types`, `config`, `paths`, `proto`, `supervisor`)
 - `engine/` — C++ runtime and backend code under its own CMake toolchain
 - `proto/` — protocol definitions and generated artifacts
 - `schema/` — compatibility, capability, and registry schemas

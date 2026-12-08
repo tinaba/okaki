@@ -1,0 +1,11 @@
+[package]
+name = "okaki-paths"
+description = "Path security for model and staging roots: canonicalization, approved roots, traversal rejection (SEC-007)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+okaki-errors = { path = "../errors", package = "errors", version = "0.0.0" }
+thiserror.workspace = true

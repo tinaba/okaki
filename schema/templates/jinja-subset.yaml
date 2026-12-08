@@ -35,7 +35,7 @@ fail_closed:
   on_limit_exceeded: reject_at_registration
   # One code per operator question, not per rejection site: can this model's
   # template run here at all, is it too big for the parse ceiling, or is it
-  # broken? Registered in PR-026b (schema/errors.yaml, OKK-KB-0015..0017);
+  # broken? Registered in PR-026b (schema/errors.yaml, OKK-KB-0016..0018);
   # the runbook is docs/runbooks/chat-template-rejected.md.
   error_codes:
     unsupported_construct: OKK-TPL-UNSUPPORTED

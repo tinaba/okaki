@@ -165,12 +165,22 @@ errors:
     runbook: docs/runbooks/model-gguf-rejected.md
     requirement: "RT-MOD-*, SEC-006 (design §3.2)"
 
+  - code: OKK-SEC-0103
+    severity: error
+    component: SEC
+    explanation: "A model or staging path was rejected because it escapes the approved roots, or is unreachable as configured."
+    remediation: "Point the model at a path inside an approved root, or add that directory to the approved roots; never follow a symlink or junction out of a root."
+    kb: OKK-KB-0015
+    http: 422
+    runbook: docs/runbooks/sec-path-escape.md
+    requirement: "SEC-007 (design §9)"
+
   - code: OKK-TPL-UNSUPPORTED
     severity: error
     component: TPL
     explanation: "The model's chat template uses a statement, expression, filter, or name outside the subset documented in schema/templates/jinja-subset.yaml."
     remediation: "Read the rejected construct out of the model card or the GGUF `tokenizer.chat_template`, then either pick a model that ships a template within the subset or raise a scope decision; okaki never approximates an unsupported construct."
-    kb: OKK-KB-0015
+    kb: OKK-KB-0016
     http: 422
     runbook: docs/runbooks/chat-template-rejected.md
     requirement: "TF-02 (design §7.3)"
@@ -180,7 +190,7 @@ errors:
     component: TPL
     explanation: "The model's chat template is larger or more deeply nested than the ceiling okaki will parse or allocate for."
     remediation: "Use a model with a flatter or shorter template; raising the ceiling is a documented scope change, not a runtime override."
-    kb: OKK-KB-0016
+    kb: OKK-KB-0017
     http: 422
     runbook: docs/runbooks/chat-template-rejected.md
     requirement: "TF-02 (design §7.3)"
@@ -190,7 +200,7 @@ errors:
     component: TPL
     explanation: "The model's chat template is not well-formed (unterminated tag or string literal, empty expression, broken literal, or unbalanced block)."
     remediation: "The template is corrupted or was generated for a different engine; re-acquire the model and check the `tokenizer.chat_template` value it carries."
-    kb: OKK-KB-0017
+    kb: OKK-KB-0018
     http: 422
     runbook: docs/runbooks/chat-template-rejected.md
     requirement: "TF-02 (design §7.3)"
