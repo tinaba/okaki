@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -149,11 +150,21 @@ class StrictSafeLoader(yaml.SafeLoader):
     corpus has to be exact about what it asserts, so the repeat is refused at
     parse time instead of quietly overwriting a check. Every document the
     harness reads goes through this loader.
+
+    The merge key is not a key. `<<` names a mapping to inherit, the merge tag
+    has no scalar constructor, and constructing it would fail with "could not
+    determine a constructor for the tag 'tag:yaml.org,2002:merge'" on a
+    document the standard safe loader reads. Such a pair is skipped here and
+    left to `SafeConstructor.construct_mapping`, which expands it first. The
+    mapping's own keys are still checked, so a field it declares itself is not
+    mistaken for a repeat of what it inherits.
     """
 
     def construct_mapping(self, node: Any, deep: bool = False) -> dict:
         seen: set = set()
         for key_node, _value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
             key = self.construct_object(key_node, deep=deep)
             if key in seen:
                 raise ConstructorError(
@@ -331,12 +342,14 @@ def load_corpus(root: str) -> tuple[list[tuple[str, Any]], list[Finding]]:
 
 
 def harness_selftest(root: str) -> int:
-    """Prove the runner refuses a corpus it cannot trust.
+    """Prove the runner refuses a corpus it cannot trust, and accepts one it can.
 
     The vector-file self-test covers document-level rules. These cover the ones
     a vector fragment cannot express: a corpus that is not there at all, a file
     that is not valid YAML, and a file whose YAML is valid but whose repeated
-    key would silently drop an assertion.
+    key would silently drop an assertion. The accepted case is the mirror image
+    and guards the other direction - a loader written to be strict about a
+    corpus must still read the YAML the corpus is written in.
     """
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -374,9 +387,52 @@ def harness_selftest(root: str) -> int:
             if code == 0:
                 print(f"FAIL self-test: {label} exited 0", file=sys.stderr)
                 failures += 1
+
+        # A corpus that inherits a vector through a `<<` merge has to run. The
+        # second vector declares no `input` or `expect` of its own; the merge
+        # key is not a repeat of them, and refusing it would reject valid YAML.
+        accepted = os.path.join(tmp, "accepted")
+        os.makedirs(os.path.join(accepted, "tests", "conformance", "vectors"), exist_ok=True)
+        # The synthetic root has no error registry, and validation always reads
+        # one, so it borrows the shipped registry.
+        os.makedirs(os.path.join(accepted, "schema"), exist_ok=True)
+        shutil.copyfile(
+            os.path.join(REPO, "schema", "errors.yaml"),
+            os.path.join(accepted, "schema", "errors.yaml"),
+        )
+        with open(
+            os.path.join(accepted, "tests", "conformance", "vectors", "merged.yaml"),
+            "w", encoding="utf-8",
+        ) as handle:
+            handle.write(
+                "schema_version: 1\n"
+                "suite: selftest\n"
+                "provenance:\n"
+                "  source: okaki\n"
+                "  licence: MIT\n"
+                "  reference_record: selftest\n"
+                "vectors:\n"
+                "  - &base\n"
+                "    id: merge-source\n"
+                "    description: the vector the next one inherits from\n"
+                "    input: {}\n"
+                "    expect:\n"
+                "      verdict: reject\n"
+                "      reason: bad-schema-version\n"
+                "  - <<: *base\n"
+                "    id: merge-inheritor\n"
+            )
+        code = subprocess.call(
+            [sys.executable, SCRIPT, "--root", accepted],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if code != 0:
+            print("FAIL self-test: a corpus inheriting a vector through a merge key "
+                  "did not run", file=sys.stderr)
+            failures += 1
     if failures:
         return failures
-    print("ok: harness self-test - unusable corpora are rejected")
+    print("ok: harness self-test - unusable corpora are rejected, merge-key corpora are not")
     return 0
 
 

@@ -83,7 +83,10 @@ These exist so a broken corpus cannot present as a green build:
 - a file that does not parse as YAML.
 - a file that repeats a mapping key. PyYAML would keep the last value and drop
   the first, so a vector could declare a verdict twice and only the second one
-  would ever run.
+  would ever run. A `<<` merge key is not a repeat: PyYAML expands it before the
+  pairs are built, and a field the mapping declares itself overrides what it
+  inherits, which is the merge's documented precedence rather than a dropped
+  assertion.
 - missing or empty `provenance`, `source`, `licence`, or `reference_record`.
 - a licence outside the allowlist.
 - a `reference_record` with no matching file in `docs/references/`.
@@ -93,9 +96,11 @@ These exist so a broken corpus cannot present as a green build:
 - a negative vector whose `code` is not registered in `schema/errors.yaml`.
 - a suite that is known but not implemented — an error, never a skip.
 
-`--self-test` adds three cases a YAML fragment cannot express: a corpus with no
-`vectors/` directory, a file that is not valid YAML, and a file that is valid
-YAML but repeats a key. All three must exit non-zero.
+`--self-test` adds four cases a YAML fragment cannot express. Three must exit
+non-zero: a corpus with no `vectors/` directory, a file that is not valid YAML,
+and a file that is valid YAML but repeats a key. The fourth must run: a corpus
+whose second vector inherits its `input` and `expect` from the first through a
+`<<` merge.
 
 ## Suite registry
 
