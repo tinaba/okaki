@@ -7,7 +7,7 @@
 #
 # Reads a newline-separated list of repository-relative changed paths on
 # stdin and writes "<area>=true|false" lines to $GITHUB_OUTPUT (stdout if
-# unset), for the areas: rust deny engine codegen docs.
+# unset), for the areas: rust deny engine codegen conformance docs.
 #
 # Rationale: the build-heavy gates (Windows/Linux engine builds with vcpkg
 # gRPC, clang-tidy, Rust workspace tests) dominate Actions minutes, so the
@@ -38,13 +38,14 @@ pattern_for() {
     deny)    printf '%s\n' '^Cargo\.(toml|lock)$|^deny\.toml$' ;;
     engine)  printf '%s\n' '^engine/|^proto/|^\.github/vcpkg-triplets/' ;;
     codegen) printf '%s\n' '^proto/|^schema/|^docs/errors\.md$|^docs/runbooks/|^crates/errors/src/codes\.rs$|^engine/core/include/okaki/error_codes\.h$|^scripts/(gen_errors\.py|proto_inventory\.sh|check_runbooks\.py|validate_matrix\.py)$' ;;
+    conformance) printf '%s\n' '^tests/conformance/|^schema/|^docs/references/' ;;
     docs)    printf '%s\n' '^docs/requirements\.md$|^scripts/(validate_requirements\.py|pr_policy\.sh)$' ;;
     ci)      printf '%s\n' "^\.github/workflows/${workflow}\.yml$|^scripts/ci_paths\.sh$" ;;
     *)       printf 'unknown area: %s\n' "$1" >&2; exit 2 ;;
   esac
 }
 
-areas="rust deny engine codegen docs"
+areas="rust deny engine codegen conformance docs"
 
 # --- visibility: what was inspected ----------------------------------------
 count="$(wc -l < "$changed" | tr -d '[:space:]')"

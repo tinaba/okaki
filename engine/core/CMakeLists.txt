@@ -24,9 +24,16 @@ add_executable(gguf_tensor_table_test tests/gguf_tensor_table_test.cpp)
 target_link_libraries(gguf_tensor_table_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME gguf_tensor_table_test COMMAND gguf_tensor_table_test)
 
+# The corpus generator is test-only: it exists to feed the driver, so it is
+# compiled into that executable rather than into okaki_core.
+add_executable(gguf_fuzz_lite_test tests/gguf_fuzz_lite_test.cpp tests/gguf_fuzz_corpus.cpp)
+target_link_libraries(gguf_fuzz_lite_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME gguf_fuzz_lite_test COMMAND gguf_fuzz_lite_test)
+
 add_executable(gguf_metadata_test tests/gguf_metadata_test.cpp)
 target_link_libraries(gguf_metadata_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME gguf_metadata_test COMMAND gguf_metadata_test)
+
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
 # still configures.

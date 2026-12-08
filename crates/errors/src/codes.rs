@@ -19,6 +19,7 @@ pub const OKK_SEC_0102: &str = "OKK-SEC-0102";
 pub const OKK_MDL_GGUF_NOT_GGUF: &str = "OKK-MDL-GGUF-NOT-GGUF";
 pub const OKK_MDL_GGUF_MALFORMED: &str = "OKK-MDL-GGUF-MALFORMED";
 pub const OKK_MDL_GGUF_TOO_LARGE: &str = "OKK-MDL-GGUF-TOO-LARGE";
+pub const OKK_SEC_0103: &str = "OKK-SEC-0103";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -36,6 +37,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_MDL_GGUF_NOT_GGUF,
     OKK_MDL_GGUF_MALFORMED,
     OKK_MDL_GGUF_TOO_LARGE,
+    OKK_SEC_0103,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -179,5 +181,15 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0014",
         http: 422,
         runbook: "docs/runbooks/model-gguf-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-SEC-0103",
+        severity: "error",
+        component: "SEC",
+        explanation: "A model or staging path was rejected because it escapes the approved roots, or is unreachable as configured.",
+        remediation: "Point the model at a path inside an approved root, or add that directory to the approved roots; never follow a symlink or junction out of a root.",
+        kb: "OKK-KB-0015",
+        http: 422,
+        runbook: "docs/runbooks/sec-path-escape.md",
     },
 ];

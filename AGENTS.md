@@ -31,12 +31,14 @@ Key invariants to respect when changing code:
 ### Repository layout
 
 - `apps/okakid/` — control-plane process; `apps/okakictl/` — admin CLI
-- `crates/` — shared Rust crates (`errors`, `api-types`, `config`, `proto`, `supervisor`)
+- `crates/` — shared Rust crates (`errors`, `api-types`, `config`, `paths`, `proto`, `supervisor`)
 - `engine/` — C++20 runtime under its own CMake/vcpkg toolchain (see `engine/README.md`)
 - `proto/` — gRPC/protobuf definitions + generated descriptor inventory
 - `schema/` — compatibility matrix, capability, and error-code registry (`schema/errors.yaml`)
 - `docs/` — `requirements.md` (the single normative input), `design.md`, `development-plan.md`, runbooks, references
 - `scripts/` — governance/CI gate scripts (validation, codegen, runbook checks)
+- `tests/conformance/` — independent conformance vector suite (REF-008, A-5); format in
+  `tests/conformance/README.md`, runner `tests/conformance/run_conformance.py`
 
 ### Status & process
 
@@ -118,6 +120,9 @@ completion. Fix root causes, not symptoms — no superficial casts or suppressio
     python3 scripts/check_runbooks.py              # runbook link integrity
     python3 scripts/validate_matrix.py             # compatibility/capability schema
     python3 scripts/validate_requirements.py docs/requirements.md --export build/requirements.json
+
+    # Conformance vectors (whenever tests/conformance/, schema/, or docs/references/ changes)
+    python3 tests/conformance/run_conformance.py --self-test
 
 Pre-existing warnings on `main` are acceptable; confirm they also fire on `main`. Clean up
 temporary artifacts (e.g. `build/`) afterwards.
