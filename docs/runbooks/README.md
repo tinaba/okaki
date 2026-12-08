@@ -15,6 +15,7 @@ fails if any referenced runbook is missing, if a runbook is orphaned, or if an
 | [engine-crash-hang.md](engine-crash-hang.md) | `OKK-ENG-CRASH`, `OKK-ENG-HANG` |
 | [queue-overload.md](queue-overload.md) | `OKK-SRV-OVERLOADED` |
 | [model-gguf-rejected.md](model-gguf-rejected.md) | `OKK-MDL-GGUF-NOT-GGUF`, `OKK-MDL-GGUF-MALFORMED`, `OKK-MDL-GGUF-TOO-LARGE` |
+| [sec-path-escape.md](sec-path-escape.md) | `OKK-SEC-0103` |
 | [quarantine.md](quarantine.md) | operational state (design §7.2.6) |
 | [compat-fail-closed.md](compat-fail-closed.md) | admission marker (REF-008) |
 | [thermal-reserve-drift.md](thermal-reserve-drift.md) | drift events (DOC-004 §5) |

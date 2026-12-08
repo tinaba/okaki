@@ -164,3 +164,13 @@ errors:
     http: 422
     runbook: docs/runbooks/model-gguf-rejected.md
     requirement: "RT-MOD-*, SEC-006 (design §3.2)"
+
+  - code: OKK-SEC-0103
+    severity: error
+    component: SEC
+    explanation: "A model or staging path was rejected because it escapes the approved roots, or is unreachable as configured."
+    remediation: "Point the model at a path inside an approved root, or add that directory to the approved roots; never follow a symlink or junction out of a root."
+    kb: OKK-KB-0015
+    http: 422
+    runbook: docs/runbooks/sec-path-escape.md
+    requirement: "SEC-007 (design §9)"
