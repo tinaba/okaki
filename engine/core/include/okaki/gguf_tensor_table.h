@@ -37,7 +37,12 @@ constexpr std::uint64_t kMaxGgufTensorNameBytes = 64;
 // Most dimensions a tensor may declare.
 constexpr std::uint32_t kMaxGgufTensorDimensions = 4;
 
-// Highest tensor type code the format defines; larger codes are not types.
+// Ceiling on the tensor type code, tracking the highest code the reference
+// defines at the revision docs/references/gguf-spec.md is pinned to. This is a
+// ceiling, not a membership test: a code within the ceiling that upstream has
+// since left unassigned is still refused, per OD-8 in docs/design.md §16. The
+// removed-code list lives in that reference's observation record, not here,
+// because the reference — not this constant — is the review gate.
 constexpr std::uint32_t kMaxGgufTensorType = 43;
 
 // Absolute ceiling on the number of tensor records in one file.
