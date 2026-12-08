@@ -1,7 +1,8 @@
 // GGUF tensor-table tests (PR-023b-1, SEC-006): every malformed shape must fail
 // closed with a specific status, and every accepted shape must leave the cursor
-// exactly on the tensor-data region. Fixtures are hand-built byte sequences;
-// the adversarial corpus lands with PR-023b-2.
+// exactly on the tensor-data region. Fixtures are hand-built byte sequences; the
+// adversarial corpus that enumerates byte-level mutations lands in
+// gguf_fuzz_corpus.cpp and is driven by gguf_fuzz_lite_test.cpp (PR-023b-2).
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -318,6 +319,22 @@ int main() {
         f.pad_to(32);
         const ParseResult result = parse_all(f.buffer(), 32);
         assert(result.status == GgufStatus::kOk);
+    }
+    // Codes the reference has withdrawn or never assigned stay below the ceiling,
+    // so the ceiling alone would accept them (OD-8). Each has to fail closed on
+    // its own: a table that accepted one would hand a quantisation the backend
+    // cannot dequantise.
+    for (const std::uint32_t removed : {4u, 5u, 31u, 32u, 33u, 36u, 37u, 38u}) {
+        Fixture f;
+        write_header(f, /*tensors=*/1, /*kvs=*/0);
+        f.tensor("removed.type", {64, 64}, removed, /*offset=*/0);
+        f.pad_to(32);
+        const ParseResult result = parse_all(f.buffer(), 32);
+        assert(result.status == GgufStatus::kInvalidTensorType);
+        // OD-8 wants the withdrawn codes to surface through the same registered
+        // code as an unassigned one, so operators get one remediation path.
+        const char* code = gguf_status_error_code(result.status);
+        assert(code != nullptr && std::string_view(code) == "OKK-MDL-GGUF-MALFORMED");
     }
 
     // --- truncation --------------------------------------------------------
