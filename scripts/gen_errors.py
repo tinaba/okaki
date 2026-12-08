@@ -151,29 +151,38 @@ def gen_cpp(entries: list[dict]) -> str:
         "// DO NOT EDIT: edit schema/errors.yaml and run scripts/gen_errors.py.",
         "#pragma once",
         "",
+        "#include <cstdint>",
+        "",
         "namespace okaki::errors {",
         "",
-        "enum class Severity { Fatal, Error, Warn };",
+        "// The registry has three severities, so an `int` base would carry three",
+        "// bytes no entry uses; the engine's clang-tidy gate rejects that under",
+        "// `performance-enum-size`.",
+        "enum class Severity : std::uint8_t { Fatal, Error, Warn };",
         "",
+        "// Fields run wide-to-narrow - the borrowed strings, then the status code,",
+        "// then the one-byte severity - so no field straddles another's alignment",
+        "// and the struct carries no internal padding. The engine's clang-tidy",
+        "// gate reads padding as an error under `performance.*`. The row",
+        "// initialisers below must mirror this declaration order.",
         "struct ErrorSpec {",
         "  const char* code;",
-        "  Severity severity;",
         "  const char* component;",
         "  const char* explanation;",
         "  const char* remediation;",
         "  const char* kb;",
-        "  int http;  // 0 = not surfaced over HTTP",
         "  const char* runbook;",
+        "  int http;  // 0 = not surfaced over HTTP",
+        "  Severity severity;",
         "};",
         "",
         "// All registered codes, in registry order (append-only; design §5.1).",
         "inline constexpr ErrorSpec kErrorRegistry[] = {",
     ]
     for e in entries:
-        lines.append(f"    {{\"{e['code']}\", Severity::{sev[e['severity']]},"
-                     f" \"{e['component']}\", \"{e['explanation']}\","
-                     f" \"{e['remediation']}\", \"{e['kb']}\", {e['http']},"
-                     f" \"{e['runbook']}\"}},")
+        lines.append(f"    {{\"{e['code']}\", \"{e['component']}\", \"{e['explanation']}\","
+                     f" \"{e['remediation']}\", \"{e['kb']}\", \"{e['runbook']}\","
+                     f" {e['http']}, Severity::{sev[e['severity']]} }},")
     lines.append("};")
     lines.append("")
     lines.append("}  // namespace okaki::errors")

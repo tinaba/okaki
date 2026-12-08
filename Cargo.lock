@@ -588,6 +588,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-paths"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "thiserror",
+]
+
+[[package]]
 name = "okaki-proto"
 version = "0.0.0"
 dependencies = [

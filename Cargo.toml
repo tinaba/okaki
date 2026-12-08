@@ -9,6 +9,7 @@ members = [
     "crates/errors",
     "crates/api-types",
     "crates/config",
+    "crates/paths",
     "crates/proto",
     "crates/supervisor",
 ]
