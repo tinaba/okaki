@@ -39,6 +39,8 @@ const char* gguf_status_name(GgufStatus status) noexcept {
             return "unaligned tensor offset";
         case GgufStatus::kOffsetOutOfRange:
             return "offset out of range";
+        case GgufStatus::kDuplicateMetadataKey:
+            return "duplicate metadata key";
     }
     return "unknown status";
 }
@@ -67,6 +69,7 @@ const char* gguf_status_error_code(GgufStatus status) noexcept {
         case GgufStatus::kInvalidTensorShape:
         case GgufStatus::kInvalidTensorType:
         case GgufStatus::kUnalignedTensorOffset:
+        case GgufStatus::kDuplicateMetadataKey:
             return "OKK-MDL-GGUF-MALFORMED";
     }
     return "OKK-MDL-GGUF-MALFORMED";

@@ -81,6 +81,9 @@ enum class GgufStatus : std::uint8_t {
     kInvalidTensorType,      // a tensor type code outside the specification
     kUnalignedTensorOffset,  // a tensor offset that is not a multiple of the alignment
     kOffsetOutOfRange,       // a declared offset that points past the end of the input
+    // Metadata statuses (see okaki/gguf_metadata.h). Appended last so the codes
+    // above keep their numbering.
+    kDuplicateMetadataKey,  // two entries declare the same key okaki extracts
 };
 
 const char* gguf_status_name(GgufStatus status) noexcept;
