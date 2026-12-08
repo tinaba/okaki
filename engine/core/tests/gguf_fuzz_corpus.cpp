@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -517,11 +518,14 @@ std::vector<FuzzCase> truncated_cases() {
         const Base base = build_base(index);
         // Starting at one rather than zero: a zero-length input never reaches the
         // header, so it is already covered by the empty-input case in the driver.
-        for (std::size_t length = 1; length <= base.input.size(); ++length) {
+        // The cut walks the buffer as an iterator instead of an index, because
+        // adding a `std::size_t` to an iterator narrows to the signed
+        // `difference_type` and the engine's clang-tidy gate rejects that.
+        for (bytes::const_iterator cut = base.input.begin(); cut != base.input.end(); ++cut) {
             FuzzCase fuzz_case;
             fuzz_case.kind = CaseClass::kTruncated;
             fuzz_case.mutation = "truncate-prefix";
-            fuzz_case.input.assign(base.input.begin(), base.input.begin() + length);
+            fuzz_case.input.assign(base.input.begin(), std::next(cut));
             cases.push_back(std::move(fuzz_case));
         }
     }
