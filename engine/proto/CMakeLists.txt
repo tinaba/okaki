@@ -26,6 +26,10 @@ target_link_libraries(okaki_engine_proto PUBLIC protobuf::libprotobuf)
 # Generated code is machine output: silence third-party-style warnings.
 target_compile_options(okaki_engine_proto PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/wd4100 /wd4244>
                                                    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w>)
+# Unity batching saves nothing on machine-generated code and merging separate
+# .pb.cc/.grpc.pb.cc into one TU risks internal-symbol collisions; keep this
+# target out of unity batches when OKAKI_UNITY_BUILD is ON globally.
+set_target_properties(okaki_engine_proto PROPERTIES UNITY_BUILD OFF)
 protobuf_generate(TARGET okaki_engine_proto LANGUAGE CPP
   PROTOS ${OKAKI_PROTO_FILES}
   IMPORT_DIRS ${OKAKI_PROTO_ROOT}

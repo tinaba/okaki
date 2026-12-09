@@ -161,8 +161,31 @@ jobs:
     env:
       VCPKG_TARGET_TRIPLET: x64-windows-ci
       VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/vcpkg-triplets
+      # sccache compile-object cache (Phase 1, #152). D: is the data
+      # partition with room to grow; C: is the space-constrained one (see
+      # "Reclaim runner disk" below).
+      SCCACHE_DIR: D:\sccache
+      SCCACHE_CACHE_SIZE: 1G
     steps:
       - uses: actions/checkout@v4
+      - name: Initialize MSVC developer environment (Ninja)
+        # The Ninja generator needs cl/link on PATH plus INCLUDE/LIB for
+        # every step that invokes the compiler (configure, build, ctest),
+        # and microsoft/setup-msbuild only adds MSBuild itself. Enter the
+        # VS dev shell here and dump the resulting environment into
+        # $GITHUB_ENV so later steps see it - no third-party action needed.
+        # Runner-internal variables are excluded: re-exporting a stale
+        # GITHUB_*/RUNNER_* pointer could corrupt later steps.
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "vswhere found no Visual Studio installation with the MSVC toolset" }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64" | Out-Null
+          Get-ChildItem Env: |
+            Where-Object { $_.Name -notlike 'GITHUB_*' -and $_.Name -notlike 'RUNNER_*' -and $_.Value -notmatch "`n" } |
+            ForEach-Object { "$($_.Name)=$($_.Value)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
       - name: Compute vcpkg ABI fingerprint
         # Toolchain fingerprint for the cache key (#150 review): after a
         # runner-image compiler upgrade vcpkg replaces installed packages
@@ -194,6 +217,22 @@ jobs:
           key: vcpkg-win-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
           restore-keys: |
             vcpkg-win-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-
+      - name: Restore sccache cache
+        # Compile-object cache for the Ninja build (Phase 1, #152). The key
+        # embeds the compiler fingerprint and the run id: actions/cache never
+        # uploads on an exact key hit, so a stable key would freeze the entry
+        # at its first, cold state; the prefix restore-key lets every run fork
+        # from the newest previous entry and upload its own, warmed copy.
+        # sccache's own LRU (SCCACHE_CACHE_SIZE=1G) bounds each entry; under
+        # the repo's 10 GB Actions budget the vcpkg entries (downloaded by
+        # every heavy run) win the eviction race, so this cache degrades
+        # gracefully instead of evicting them.
+        uses: actions/cache@v4
+        with:
+          path: D:\sccache
+          key: sccache-win-${{ env.VCPKG_ABI }}-${{ github.run_id }}
+          restore-keys: |
+            sccache-win-${{ env.VCPKG_ABI }}-
       - name: "Install pinned vcpkg on D drive"
         shell: pwsh
         run: |
@@ -209,6 +248,7 @@ jobs:
           & D:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
           "VCPKG_ROOT=D:\vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "VCPKG_TOOLCHAIN_FILE=D:\vcpkg\scripts\buildsystems\vcpkg.cmake" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_INSTALLED_DIR=D:/vcpkg/installed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Reclaim runner disk
         shell: pwsh
         run: |
@@ -221,26 +261,51 @@ jobs:
           foreach ($t in $targets) { Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue }
           "C: free after: $([math]::Round((Get-PSDrive C).Free / 1GB, 1)) GB"
       - name: Configure
-        # vcpkg manifest mode (engine/vcpkg.json) supplies grpc, protobuf and
-        # yaml-cpp so the okaki-engine binary is genuinely built here. The
-        # Release-only overlay triplet keeps the gRPC build inside the
-        # runner's disk/time budget. Note that --config Release is honoured by
-        # the Visual Studio generator, so CMAKE_CXX_FLAGS_RELEASE puts /DNDEBUG
-        # on every test compile; engine/testing/include/okaki/testing/
-        # assert_liveness.h is what keeps engine test asserts live (#122).
-        # VCPKG_INSTALLED_DIR points the manifest install at the cached tree
-        # instead of the per-build default build/vcpkg_installed (issue #148).
-        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_TOOLCHAIN_FILE" -DVCPKG_INSTALLED_DIR=D:/vcpkg/installed
+        # ci-windows preset (engine/CMakePresets.json): Ninja + Release +
+        # vcpkg manifest mode + sccache launcher + unity batches. The preset
+        # reads VCPKG_TOOLCHAIN_FILE / VCPKG_INSTALLED_DIR from the
+        # environment; the steps above export them. The Release-only overlay
+        # triplet keeps the gRPC build inside the runner's disk/time budget.
+        # CMAKE_BUILD_TYPE puts /DNDEBUG on every compile exactly like the
+        # old --config Release;
+        # engine/testing/include/okaki/testing/assert_liveness.h is what
+        # keeps engine test asserts live (#122).
+        working-directory: engine
+        shell: pwsh
+        run: |
+          if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) {
+            # Fallback for runner-image drift: the preset wires sccache as
+            # the compiler launcher, so it must exist before configure.
+            choco install sccache -y --no-progress
+          }
+          cmake --preset ci-windows
       - name: Build
-        run: cmake --build build --config Release
+        working-directory: engine
+        run: cmake --build build
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+        working-directory: engine
+        run: ctest --test-dir build --output-on-failure
+      - name: sccache statistics
+        if: always()
+        shell: pwsh
+        run: |
+          try { $stats = & sccache --show-stats 2>&1 | Out-String }
+          catch { $stats = "sccache stats unavailable: $_" }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### sccache (Windows engine)"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $stats.Trim()
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
 
   engine-linux:
     name: Engine build + tests (Linux)
     needs: [changes, review-gate]
     if: needs.changes.outputs.engine == 'true' && needs.review-gate.outputs.heavy == 'true'
     runs-on: ubuntu-latest
+    env:
+      # sccache compile-object cache (Phase 1, #152); same scheme as the
+      # Windows engine job, run-id key included (see that job's comments).
+      SCCACHE_DIR: /home/runner/.cache/sccache
+      SCCACHE_CACHE_SIZE: 1G
     steps:
       - uses: actions/checkout@v4
       - name: Compute vcpkg ABI fingerprint
@@ -263,14 +328,23 @@ jobs:
           key: vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
           restore-keys: |
             vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-
-      - name: Build and test
+      - name: Restore sccache cache
+        # Same scheme as the Windows engine job (#152): run-id key + prefix
+        # restore-key, because actions/cache never uploads on an exact hit.
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/sccache
+          key: sccache-linux-${{ env.VCPKG_ABI }}-${{ github.run_id }}
+          restore-keys: |
+            sccache-linux-${{ env.VCPKG_ABI }}-
+      - name: Install pinned vcpkg
         # Same vcpkg manifest toolchain as the certified Windows engine build
         # (design §14.1); apt protobuf ships no CMake package config. The
         # image's preinstalled vcpkg is unpinned and uncacheable, so check out
         # VCPKG_BASELINE instead (bootstrap downloads the prebuilt tool) and
-        # point VCPKG_INSTALLED_DIR at the cached tree: manifest mode would
-        # otherwise install into build/vcpkg_installed and rebuild grpc from
-        # source on every run (issue #148). $HOME is /home/runner on
+        # export the vcpkg environment for the ci-linux preset: manifest mode
+        # would otherwise install into build/vcpkg_installed and rebuild grpc
+        # from source on every run (issue #148). $HOME is /home/runner on
         # GitHub-hosted Ubuntu runners, matching the cache paths above.
         run: |
           git init "$HOME/vcpkg"
@@ -278,11 +352,29 @@ jobs:
           git -C "$HOME/vcpkg" fetch --depth 1 origin "$VCPKG_BASELINE"
           git -C "$HOME/vcpkg" checkout --force FETCH_HEAD
           "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
-          cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON \
-            -DCMAKE_TOOLCHAIN_FILE="$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" \
-            -DVCPKG_INSTALLED_DIR="$HOME/vcpkg/installed"
+          command -v sccache >/dev/null 2>&1 || { echo "sccache missing from the runner image; installing" >&2; sudo apt-get update && sudo apt-get install -y sccache; }
+          echo "VCPKG_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
+          echo "VCPKG_INSTALLED_DIR=$HOME/vcpkg/installed" >> "$GITHUB_ENV"
+      - name: Configure and test
+        # ci-linux preset (engine/CMakePresets.json): Ninja + Release + vcpkg
+        # manifest mode + sccache launcher + unity batches; the preset reads
+        # the vcpkg paths exported above. Release (-O3 -DNDEBUG) is new for
+        # this job - the old command left CMAKE_BUILD_TYPE empty;
+        # assert_liveness.h keeps test asserts live under NDEBUG (#122).
+        working-directory: engine
+        run: |
+          cmake --preset ci-linux
           cmake --build build
           ctest --test-dir build --output-on-failure
+      - name: sccache statistics
+        if: always()
+        run: |
+          {
+            echo '### sccache (Linux engine)'
+            echo '```'
+            sccache --show-stats 2>&1 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   clang-tidy:
     name: Engine clang-tidy gate
@@ -314,36 +406,42 @@ jobs:
       - name: Install pinned vcpkg
         # Same pinned baseline and cached install tree as engine-linux
         # (issue #148); the configure step must not rebuild dependencies.
+        # Exports the vcpkg environment for the ci-linux-tidy preset.
         run: |
           git init "$HOME/vcpkg"
           git -C "$HOME/vcpkg" remote add origin https://github.com/microsoft/vcpkg.git
           git -C "$HOME/vcpkg" fetch --depth 1 origin "$VCPKG_BASELINE"
           git -C "$HOME/vcpkg" checkout --force FETCH_HEAD
           "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
+          echo "VCPKG_INSTALLED_DIR=$HOME/vcpkg/installed" >> "$GITHUB_ENV"
       - name: Install clang-tidy
+        # sccache: the preset inherits the ci-base compiler launcher, and it
+        # must exist even here, where only the proto stubs are built through it.
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-tidy clang
+          sudo apt-get install -y clang-tidy clang sccache
       - name: Generate compile_commands.json
         # clang-tidy needs compile_commands.json and the generated headers,
-        # not a compiled engine.
-        # Literal block scalar: a plain scalar with backslash continuations
-        # folds the line into an escaped-space argument and CMake silently
-        # drops the toolchain file (observed in run 46623258576).
-        run: |
-          cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
-            -DCMAKE_TOOLCHAIN_FILE="$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" \
-            -DVCPKG_INSTALLED_DIR="$HOME/vcpkg/installed"
+        # not a compiled engine. The ci-linux-tidy preset
+        # (engine/CMakePresets.json) configures with unity OFF so every
+        # translation unit keeps its own compile_commands.json entry (the
+        # build presets enable unity batches). It replaces the old inline
+        # invocation whose plain-scalar line folding once silently dropped
+        # the toolchain file (observed in run 46623258576).
+        working-directory: engine
+        run: cmake --preset ci-linux-tidy
       - name: Generate protobuf/gRPC stubs
         # engine_server.h #includes the generated diagnostics.grpc.pb.h, but
         # codegen is a build-time target: configure alone leaves tidy with
         # missing headers (run 46639902142). Building just the proto stub
         # target is enough for tidy to resolve all symbols.
+        working-directory: engine
         run: cmake --build build --target okaki_engine_proto
       - name: Run clang-tidy over engine sources
         run: |
           mapfile -t SRC < <(find engine -name '*.cpp' -not -path '*/build/*')
-          clang-tidy -p build \
+          clang-tidy -p engine/build \
             -warnings-as-errors='bugprone-*;performance-*;portability-*;misc-definitions-in-headers' \
             "${SRC[@]}"
 

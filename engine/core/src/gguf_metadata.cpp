@@ -138,8 +138,9 @@ FieldPresence take_identifier(const GgufValue& value, std::string_view& out) noe
 // means the field is not a machine identifier, and it is reported rather than
 // filtered. Case is not restricted: the field is reported verbatim and never
 // used as a key or a path by this layer, so refusing a writer that capitalised
-// its own name would only break ingest.
-bool is_plain_identifier(std::string_view name) noexcept {
+// its own name would only break ingest. Named distinctly from the chat-template
+// parser's is_plain_identifier so unity (jumbo) batches stay link-clean.
+bool is_plain_field_name(std::string_view name) noexcept {
     if (name.empty()) {
         return false;
     }
@@ -183,7 +184,7 @@ void apply(KeySlot slot, const GgufValue& value, GgufModelSummary& summary) noex
             FieldPresence presence = take_identifier(value, candidate);
             // Bounded, but not shaped like an identifier: reported as an invalid
             // value rather than accepted and filtered downstream.
-            if (presence == FieldPresence::kPresent && !is_plain_identifier(candidate)) {
+            if (presence == FieldPresence::kPresent && !is_plain_field_name(candidate)) {
                 presence = FieldPresence::kInvalidValue;
             }
             summary.architecture_presence = presence;
@@ -202,7 +203,7 @@ void apply(KeySlot slot, const GgufValue& value, GgufModelSummary& summary) noex
         case kSlotTokenizerModel: {
             std::string_view candidate;
             FieldPresence presence = take_identifier(value, candidate);
-            if (presence == FieldPresence::kPresent && !is_plain_identifier(candidate)) {
+            if (presence == FieldPresence::kPresent && !is_plain_field_name(candidate)) {
                 presence = FieldPresence::kInvalidValue;
             }
             summary.tokenizer_model_presence = presence;

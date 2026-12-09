@@ -14,6 +14,19 @@ ctest --test-dir engine/build
 Without gRPC/yaml-cpp installed, the compat evaluator and the serving binary
 are skipped at configure time (message-only core builds still work).
 
+### CI build presets
+
+CI configures the engine through `engine/CMakePresets.json` (`ci-windows`,
+`ci-linux`, `ci-linux-tidy`): Ninja + `Release` + vcpkg manifest mode + the
+`sccache` compile cache, with unity batches enabled via `OKAKI_UNITY_BUILD`
+(generated protobuf/gRPC sources are excluded, and the clang-tidy preset turns
+unity off so every translation unit keeps its own `compile_commands.json`
+entry). Configure presets cannot point at another source directory, so the
+file lives next to `engine/CMakeLists.txt` and CI runs
+`cmake --preset <name>` from `engine/`. The presets read
+`VCPKG_TOOLCHAIN_FILE` and `VCPKG_INSTALLED_DIR` from the environment; local
+builds can keep using the plain commands above.
+
 ## Supervisor contract (PR-016)
 
 The engine is **not** a standalone daemon; `okakid` spawns exactly one
