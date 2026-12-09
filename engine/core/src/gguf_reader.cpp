@@ -39,6 +39,8 @@ const char* gguf_status_name(GgufStatus status) noexcept {
             return "unaligned tensor offset";
         case GgufStatus::kOffsetOutOfRange:
             return "offset out of range";
+        case GgufStatus::kDuplicateMetadataKey:
+            return "duplicate metadata key";
     }
     return "unknown status";
 }
@@ -67,6 +69,7 @@ const char* gguf_status_error_code(GgufStatus status) noexcept {
         case GgufStatus::kInvalidTensorShape:
         case GgufStatus::kInvalidTensorType:
         case GgufStatus::kUnalignedTensorOffset:
+        case GgufStatus::kDuplicateMetadataKey:
             return "OKK-MDL-GGUF-MALFORMED";
     }
     return "OKK-MDL-GGUF-MALFORMED";
@@ -248,6 +251,9 @@ GgufStatus parse_value_of_type(BoundedCursor& cursor, GgufValueType type,
                 return GgufStatus::kInvalidValueType;
             }
             const auto element_type = static_cast<GgufValueType>(raw_element_type);
+            // Kept before the elements are read, so the declaration survives an
+            // array that turned out to be empty.
+            out.element_type = element_type;
             std::uint64_t count = 0;
             if (const GgufStatus status = cursor.read(count); status != GgufStatus::kOk) {
                 return status;
