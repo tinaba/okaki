@@ -129,11 +129,18 @@ A vector naming a suite that is not yet implemented fails the run and names the
 PR that will register it. Do not "fix" that by deleting the vector or by
 teaching the runner to skip.
 
+Where each suite's vectors come from, which upstream candidates were rejected
+and why, and what blocks each suite is recorded in
+[`docs/references/conformance-vectors.md`](../../docs/references/conformance-vectors.md).
+That is the A-5 sourcing decision; a corpus file's `provenance` block points at
+it rather than restating it.
+
 ## Adding vectors
 
 1. Confirm the source is a public specification or a community corpus under an
-   allowlisted licence. If it is not, stop: that is a licence decision, not a
-   test change (A-5).
+   allowlisted licence, and record the sourcing decision in
+   `docs/references/conformance-vectors.md`. If it is not, stop: that is a
+   licence decision, not a test change (A-5).
 2. Open or update the Reference Record in `docs/references/` so the provenance
    has somewhere to point.
 3. Add the vectors to `vectors/<suite>.yaml`, with ids that do not collide with
