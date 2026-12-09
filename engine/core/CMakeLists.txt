@@ -4,7 +4,8 @@ add_library(okaki_core STATIC
   src/gguf_reader.cpp
   src/gguf_tensor_table.cpp
   src/gguf_metadata.cpp
-  src/chat_template_parse.cpp)
+  src/chat_template_parse.cpp
+  src/chat_template_render.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
 target_compile_features(okaki_core PUBLIC cxx_std_20)
@@ -38,6 +39,10 @@ add_test(NAME gguf_metadata_test COMMAND gguf_metadata_test)
 add_executable(chat_template_parse_test tests/chat_template_parse_test.cpp)
 target_link_libraries(chat_template_parse_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME chat_template_parse_test COMMAND chat_template_parse_test)
+
+add_executable(chat_template_render_test tests/chat_template_render_test.cpp)
+target_link_libraries(chat_template_render_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME chat_template_render_test COMMAND chat_template_render_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
