@@ -36,7 +36,7 @@ pattern_for() {
   case "$1" in
     rust)    printf '%s\n' '^Cargo\.(toml|lock)$|^apps/|^crates/|^rust-(toolchain|fmt)\.toml$|^clippy\.toml$|^proto/' ;;
     deny)    printf '%s\n' '^Cargo\.(toml|lock)$|^deny\.toml$' ;;
-    engine)  printf '%s\n' '^engine/|^proto/|^\.github/vcpkg-triplets/' ;;
+    engine)  printf '%s\n' '^engine/|^proto/|^\.github/vcpkg-triplets/|^CMakePresets\.json$' ;;
     codegen) printf '%s\n' '^proto/|^schema/|^docs/errors\.md$|^docs/runbooks/|^crates/errors/src/codes\.rs$|^engine/core/include/okaki/error_codes\.h$|^scripts/(gen_errors\.py|proto_inventory\.sh|check_runbooks\.py|validate_matrix\.py)$' ;;
     conformance) printf '%s\n' '^tests/conformance/|^schema/|^docs/references/' ;;
     docs)    printf '%s\n' '^docs/requirements\.md$|^scripts/(validate_requirements\.py|pr_policy\.sh)$' ;;

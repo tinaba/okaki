@@ -13,6 +13,18 @@ set(OKAKI_PROTO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../proto")
 option(OKAKI_BACKEND_CUDA "Build the CUDA backend adapter seam" OFF)
 option(OKAKI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 
+# Unity (jumbo) build batches a target's translation units into fewer .cxx
+# files: fewer compiler invocations and less duplicated header parsing.
+# Default OFF so local builds keep per-file diagnostics; the CI presets
+# (root CMakePresets.json) turn it ON. Generated protobuf/gRPC sources are
+# excluded in engine/proto/CMakeLists.txt, and the clang-tidy preset keeps
+# unity OFF so every TU stays in compile_commands.json.
+option(OKAKI_UNITY_BUILD "Compile targets in unity (jumbo) batches" OFF)
+if(OKAKI_UNITY_BUILD)
+  set(CMAKE_UNITY_BUILD ON)
+  set(CMAKE_UNITY_BUILD_BATCH_SIZE 8)
+endif()
+
 add_compile_options(
   $<$<CXX_COMPILER_ID:MSVC>:/W4>
   $<$<CXX_COMPILER_ID:MSVC>:/permissive->
