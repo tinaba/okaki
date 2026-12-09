@@ -27,6 +27,11 @@ file lives next to `engine/CMakeLists.txt` and CI runs
 `VCPKG_TOOLCHAIN_FILE` and `VCPKG_INSTALLED_DIR` from the environment; local
 builds can keep using the plain commands above.
 
+Because CI builds in unity batches and a plain local build does not, an
+anonymous-namespace name that repeats across two sources of the same target is
+a redefinition only in CI. Keep internal helpers unique per target, or configure
+locally with `-DOKAKI_UNITY_BUILD=ON` to reproduce the CI shape.
+
 ## Supervisor contract (PR-016)
 
 The engine is **not** a standalone daemon; `okakid` spawns exactly one
