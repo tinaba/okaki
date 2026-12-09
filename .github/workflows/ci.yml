@@ -261,14 +261,16 @@ jobs:
           foreach ($t in $targets) { Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue }
           "C: free after: $([math]::Round((Get-PSDrive C).Free / 1GB, 1)) GB"
       - name: Configure
-        # ci-windows preset (root CMakePresets.json): Ninja + Release + vcpkg
-        # manifest mode + sccache launcher + unity batches. The preset reads
-        # VCPKG_TOOLCHAIN_FILE / VCPKG_INSTALLED_DIR from the environment;
-        # the steps above export them. The Release-only overlay triplet keeps
-        # the gRPC build inside the runner's disk/time budget. CMAKE_BUILD_TYPE
-        # puts /DNDEBUG on every compile exactly like the old --config
-        # Release; engine/testing/include/okaki/testing/assert_liveness.h is
-        # what keeps engine test asserts live (#122).
+        # ci-windows preset (engine/CMakePresets.json): Ninja + Release +
+        # vcpkg manifest mode + sccache launcher + unity batches. The preset
+        # reads VCPKG_TOOLCHAIN_FILE / VCPKG_INSTALLED_DIR from the
+        # environment; the steps above export them. The Release-only overlay
+        # triplet keeps the gRPC build inside the runner's disk/time budget.
+        # CMAKE_BUILD_TYPE puts /DNDEBUG on every compile exactly like the
+        # old --config Release;
+        # engine/testing/include/okaki/testing/assert_liveness.h is what
+        # keeps engine test asserts live (#122).
+        working-directory: engine
         shell: pwsh
         run: |
           if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) {
@@ -278,8 +280,10 @@ jobs:
           }
           cmake --preset ci-windows
       - name: Build
+        working-directory: engine
         run: cmake --build build
       - name: Test
+        working-directory: engine
         run: ctest --test-dir build --output-on-failure
       - name: sccache statistics
         if: always()
@@ -352,11 +356,12 @@ jobs:
           echo "VCPKG_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
           echo "VCPKG_INSTALLED_DIR=$HOME/vcpkg/installed" >> "$GITHUB_ENV"
       - name: Configure and test
-        # ci-linux preset (root CMakePresets.json): Ninja + Release + vcpkg
+        # ci-linux preset (engine/CMakePresets.json): Ninja + Release + vcpkg
         # manifest mode + sccache launcher + unity batches; the preset reads
         # the vcpkg paths exported above. Release (-O3 -DNDEBUG) is new for
         # this job - the old command left CMAKE_BUILD_TYPE empty;
         # assert_liveness.h keeps test asserts live under NDEBUG (#122).
+        working-directory: engine
         run: |
           cmake --preset ci-linux
           cmake --build build
@@ -418,23 +423,25 @@ jobs:
           sudo apt-get install -y clang-tidy clang sccache
       - name: Generate compile_commands.json
         # clang-tidy needs compile_commands.json and the generated headers,
-        # not a compiled engine. The ci-linux-tidy preset (root
-        # CMakePresets.json) configures with unity OFF so every translation
-        # unit keeps its own compile_commands.json entry (the build presets
-        # enable unity batches). It replaces the old inline invocation whose
-        # plain-scalar line folding once silently dropped the toolchain file
-        # (observed in run 46623258576).
+        # not a compiled engine. The ci-linux-tidy preset
+        # (engine/CMakePresets.json) configures with unity OFF so every
+        # translation unit keeps its own compile_commands.json entry (the
+        # build presets enable unity batches). It replaces the old inline
+        # invocation whose plain-scalar line folding once silently dropped
+        # the toolchain file (observed in run 46623258576).
+        working-directory: engine
         run: cmake --preset ci-linux-tidy
       - name: Generate protobuf/gRPC stubs
         # engine_server.h #includes the generated diagnostics.grpc.pb.h, but
         # codegen is a build-time target: configure alone leaves tidy with
         # missing headers (run 46639902142). Building just the proto stub
         # target is enough for tidy to resolve all symbols.
+        working-directory: engine
         run: cmake --build build --target okaki_engine_proto
       - name: Run clang-tidy over engine sources
         run: |
           mapfile -t SRC < <(find engine -name '*.cpp' -not -path '*/build/*')
-          clang-tidy -p build \
+          clang-tidy -p engine/build \
             -warnings-as-errors='bugprone-*;performance-*;portability-*;misc-definitions-in-headers' \
             "${SRC[@]}"
 

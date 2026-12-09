@@ -16,7 +16,7 @@ option(OKAKI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 # Unity (jumbo) build batches a target's translation units into fewer .cxx
 # files: fewer compiler invocations and less duplicated header parsing.
 # Default OFF so local builds keep per-file diagnostics; the CI presets
-# (root CMakePresets.json) turn it ON. Generated protobuf/gRPC sources are
+# (engine/CMakePresets.json) turn it ON. Generated protobuf/gRPC sources are
 # excluded in engine/proto/CMakeLists.txt, and the clang-tidy preset keeps
 # unity OFF so every TU stays in compile_commands.json.
 option(OKAKI_UNITY_BUILD "Compile targets in unity (jumbo) batches" OFF)
