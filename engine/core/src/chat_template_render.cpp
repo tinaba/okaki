@@ -13,10 +13,6 @@ namespace {
 
 // --- value classification ------------------------------------------------------
 
-bool is_ascii_space(char c) noexcept {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
-}
-
 // The subset's operand classes. Comparisons compare like operands only and `+` is
 // restricted to string and list operands, so the evaluator needs the class of a
 // value before it needs the value.
@@ -154,8 +150,12 @@ constexpr std::uint32_t kMaxFrameDepth = 256;
 
 // The largest filter-argument vector this module accepts. The parser already
 // refuses more than two (`kMaxFilterArguments` in the parse translation unit),
-// so this is a second bound rather than the primary one.
-constexpr std::size_t kMaxFilterArguments = 2;
+// so this is a second bound rather than the primary one. It carries its own name
+// because unity batching (`OKAKI_UNITY_BUILD`, ON in the CI presets) merges the
+// two sources into one translation unit: repeating the parser's identifier there
+// is a conflicting redefinition — the parse copy is `std::uint32_t` — rather than
+// two TU-local symbols, and the two bounds are meant to stay independently editable.
+constexpr std::size_t kMaxFilterArgumentsAtEval = 2;
 
 // --- string literals -----------------------------------------------------------
 
@@ -448,15 +448,19 @@ Evaluated to_json(const TemplateValue& value, std::uint32_t depth) {
 
 // --- filters -------------------------------------------------------------------
 
+// Trims ASCII whitespace from both ends. Spelled with `string_view`'s own
+// searches rather than a predicate helper: `chat_template_parse.cpp` declares an
+// identically-named one, and unity batching (`OKAKI_UNITY_BUILD`, ON in the CI
+// presets) concatenates the two sources into a single translation unit, where a
+// repeated anonymous-namespace name is a redefinition instead of two TU-local
+// symbols. Both searchers see the same set, so the result is unchanged.
 std::string_view trim_ascii(std::string_view text) noexcept {
-    std::size_t begin = 0;
-    std::size_t end = text.size();
-    while (begin < end && is_ascii_space(text[begin])) {
-        ++begin;
+    constexpr std::string_view kAsciiSpace = " \t\n\v\f\r";
+    const std::size_t begin = text.find_first_not_of(kAsciiSpace);
+    if (begin == std::string_view::npos) {
+        return std::string_view{};
     }
-    while (end > begin && is_ascii_space(text[end - 1])) {
-        --end;
-    }
+    const std::size_t end = text.find_last_not_of(kAsciiSpace) + 1;
     return text.substr(begin, end - begin);
 }
 
@@ -516,7 +520,7 @@ Evaluated replace_all(std::string_view subject, std::string_view old_text,
 // count; this checks the operand kinds, which the spec lists as rejections.
 Evaluated apply_filter(std::string_view name, const TemplateValue& subject,
                        const std::vector<TemplateValue>& arguments) {
-    if (arguments.size() > kMaxFilterArguments) {
+    if (arguments.size() > kMaxFilterArgumentsAtEval) {
         return Evaluated::fail(RenderStatus::kTypeMismatch);
     }
     const OperandKind kind = operand_kind(subject);
