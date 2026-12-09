@@ -95,3 +95,106 @@ automated comparison available. When this record is re-reviewed at a new upstrea
 revision, the removed-ID table above is re-derived from that revision, the diff is
 recorded in `docs/development-plan.md` §12, and a newly removed code becomes
 rejected only once the table says so. The table, not the code, is the gate.
+
+## Observed metadata key facts (PR-024a observation record)
+
+This section is a separate observation added for PR-024a (RT-ADM-002, design
+§3.2). It records what the reference says about the metadata key-value namespace
+at the same pinned revision, so the key names and the value shapes that
+`engine/core/src/gguf_metadata.cpp` accepts are traceable to a document rather
+than invented in code. It is okaki's own derived record. The key names themselves
+are the format's wire identifiers and cannot be paraphrased, so they are recorded
+as-is; every statement around them is okaki's.
+
+```yaml
+observation_id: gguf-spec-metadata-keys
+derived_from: gguf-spec
+canonical_url: https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+observed_revision: bb877c0 (same revision as the gguf-spec record above)
+observed_at: 2026-12-08
+observed_materials:
+  - https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+code_copied: false
+identifiers_copied: true
+identifiers_copied_reason: >-
+  A metadata key is a wire identifier the writer emits byte for byte; recording
+  a paraphrase of it would make the record unusable. No upstream prose is
+  reproduced.
+document_text_copied: false
+related_decisions:
+  - PR-024a engine-side metadata extraction
+reviewer: PSE (M3 review)
+```
+
+**Key shape.** The reference defines a key as ASCII, hierarchical, and made of
+dot-separated segments that are each written in lower snake case, with a ceiling
+of 65535 bytes per key. Architecture-dependent keys are prefixed with the
+architecture name rather than with a fixed namespace, which is why the
+tokenizer keys below carry a `ggml` segment while the chat template does not.
+
+**Keys PR-024a extracts.** "Required" is the reference's own marking. "Reported
+as" is what the extraction layer hands to the control plane; none of these is
+defaulted when absent.
+
+| Key | Reference type | Required | Reported as |
+|---|---|---|---|
+| `general.architecture` | string | yes | the identifier, checked as below |
+| `general.quantization_version` | uint32 | if any tensor is quantized | the raw integer |
+| `general.file_type` | uint32 | no | the raw enumerated code |
+| `tokenizer.ggml.model` | string | for an embedded vocabulary | the identifier, checked as below |
+| `tokenizer.ggml.tokens` | array[string] | for an embedded vocabulary | the element count, as the vocabulary size |
+| `tokenizer.ggml.merges` | array[string] | no | the element count |
+| `tokenizer.ggml.bos_token_id` | uint32 | no | the raw integer |
+| `tokenizer.ggml.eos_token_id` | uint32 | no | the raw integer |
+| `tokenizer.chat_template` | string | no | the raw bytes, unmodified |
+
+**Identifier shape, an okaki rule rather than a reference one.** The reference
+constrains a *key*, not the value of `general.architecture` or
+`tokenizer.ggml.model`, so the accepted shape is okaki's own bound and is recorded
+here so it is a decision instead of a private constant: non-empty, at most
+`kMaxIdentifierBytes` bytes, and spelled with letters, digits and the separators
+`.`, `_`, `-`. Case is deliberately unrestricted — the value is reported verbatim
+and this layer never uses it as a key or a path, so a case rule would only refuse
+a writer that capitalised its own name. Whitespace, control characters, quotes,
+path and header separators and non-ASCII bytes are refused, because those are what
+turn an identifier into an injection surface once it reaches a diagnostic line or
+a registry key. The bound is a shape rule, not an allowlist: `some-new-family` is
+accepted and reported.
+
+Two facts about the reference drive the accepted types. It states that a reader
+should handle both 32- and 64-bit declarations of the same integer field, so the
+extraction accepts every integer width and checks the value against the
+destination rather than the declaration. And it states that for an omitted pair
+the reader should "assume that the value is unknown and either default or error
+as appropriate" — okaki takes neither half here: the extraction layer reports
+absence and leaves the default-or-error decision to registration (PR-024b) and
+template policy (PR-026c).
+
+**Keys observed and deliberately not extracted.** Recorded so that a later PR
+does not have to re-derive them, and so the absence is a decision rather than an
+oversight:
+
+| Key | Reference type | Why not extracted |
+|---|---|---|
+| `general.alignment` | uint32 | the reader already fixes its own alignment and verifies the file against it |
+| `general.name`, `.author`, `.version`, `.organization`, `.license`, `.uuid`, `.tags` | string or array[string] | provenance, not an admission input |
+| `<architecture>.context_length`, `.embedding_length`, `.block_count`, `.attention.head_count`, `.rope.freq_base`, … | integers | admission planning reads them, but the key prefix is the architecture name, so accepting them needs the architecture-prefixed namespace the planner will own |
+| `tokenizer.ggml.scores`, `.token_type`, `.added_tokens` | arrays | tokenizer-load inputs (PR-025b), not summary fields |
+| `tokenizer.ggml.unknown_token_id`, `.separator_token_id`, `.padding_token_id` | uint32 | not needed by the summary |
+| `tokenizer.huggingface.json`, `tokenizer.rwkv.world` | string | carried by other tokenizer families |
+
+**What is deliberately not pinned.** Neither the accepted value of
+`tokenizer.ggml.model` nor the set of accepted `general.file_type` codes is
+recorded here as an allowlist, and the extraction layer keeps both as reported
+values. The reference enumerates the families and the file-type codes it knows
+about today and marks some of them as retired; pinning either set would reject a
+valid new model the moment upstream adds one. That is the same reasoning
+`gguf-spec-type-codes` records above, reached from the other direction: an
+unlisted identifier is reported, not refused. No retired member of either set is
+refused today, because no decision record says to; that gap is left visible here
+rather than closed silently in code.
+
+**Refresh rule.** As for `gguf-spec-type-codes`: re-derived by review at a new
+upstream revision, never by test, because REF-002/REF-003 bar vendoring the
+upstream document to diff against it. A new required key, a changed type, or a
+retired member becomes an extraction change only once this record says so.

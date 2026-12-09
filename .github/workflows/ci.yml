@@ -8,11 +8,25 @@
 # `changes` job runs everything on workflow_dispatch or when the diff base
 # is unresolvable (e.g. force-push), so full coverage remains available and
 # fails safe.
+#
+# Build-heavy jobs (engine, engine-linux, clang-tidy) are additionally gated by
+# the `review-gate` job (scripts/ci_review_gate.sh): when an AI reviewer
+# (Devin/Copilot) is on the PR, heavy CI is deferred until every AI reviewer has
+# reviewed the head SHA and no AI-started review thread is unresolved, so a 2h+
+# engine build is not re-run on every push while review findings are still open.
+# Fast gates (rust, deny, codegen) always run immediately. The gate fails OPEN on
+# any error (heavy CI runs) and never gates non-PR events (push to main,
+# workflow_dispatch). See .github/skills/pr-workflow/SKILL.md.
 
 name: CI
 
 on:
   pull_request:
+  # Re-evaluate the review gate when a reviewer submits a review: an AI reviewer
+  # clearing its findings (or reviewing the new head) is what un-defers heavy CI,
+  # and there is no native "review thread resolved" event to hook instead.
+  pull_request_review:
+    types: [submitted]
   push:
     branches: [main]
   workflow_dispatch:
@@ -31,15 +45,30 @@ on:
 # filter diffs `before..after` against main's tip — B's changes are already in
 # that base, so the gates B needed would silently never run. Evidence in flight
 # on main must not be dropped, and no run may go unchecked.
+#
+# Known trade-off: a review submission — even a human APPROVE on an unchanged
+# head — joins this group, so it cancels the PR's in-flight run and restarts it;
+# a heavy engine build already running restarts from scratch. Accepted because
+# review runs must cancel superseded push runs, and the alternatives are worse
+# (keying the group by head SHA does not separate an approval from the push it
+# follows; cancel-in-progress:false would re-run heavy CI twice). Detecting
+# "approval with no new commits" needs run-history bookkeeping not worth the
+# complexity; the vcpkg cache in issue #148 lowers the restart cost. See
+# .github/skills/pr-workflow/SKILL.md (Known limitations).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' }}
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # Pinned microsoft/vcpkg baseline (issue #148). Every engine build checks
+  # this exact commit out and the vcpkg cache keys embed it, so a baseline
+  # bump rotates the engine caches once. Update deliberately, in its own PR,
+  # after checking microsoft/vcpkg for grpc/protobuf/yaml-cpp port changes.
+  VCPKG_BASELINE: c424a39c3297a88fd83c6c797fcc3be932afed2a
 
 jobs:
   changes:
@@ -76,6 +105,31 @@ jobs:
             printf '%s\n' "$diff_files" | bash scripts/ci_paths.sh ci
           fi
 
+  review-gate:
+    name: Review gate (AI reviewer clearance)
+    # Defers the build-heavy jobs (engine / engine-linux / clang-tidy) until an
+    # AI reviewer's findings are cleared. Runs on every event; for non-PR events
+    # it opens the gate (heavy=true) so pushes to main and dispatch are unaffected.
+    # Fails OPEN (heavy=true) on any error so a gate bug cannot silently hide coverage.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT_NAME: ${{ github.event_name }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      heavy: ${{ steps.gate.outputs.heavy }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Evaluate AI review gate
+        id: gate
+        run: bash scripts/ci_review_gate.sh
+
   rust:
     name: Rust fmt / clippy / test
     needs: changes
@@ -101,24 +155,58 @@ jobs:
 
   engine:
     name: Engine build + tests (CUDA seam ON)
-    needs: changes
-    if: needs.changes.outputs.engine == 'true'
+    needs: [changes, review-gate]
+    if: needs.changes.outputs.engine == 'true' && needs.review-gate.outputs.heavy == 'true'
     runs-on: windows-latest
     env:
       VCPKG_TARGET_TRIPLET: x64-windows-ci
       VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/vcpkg-triplets
     steps:
       - uses: actions/checkout@v4
-      - name: "Install vcpkg on D drive"
+      - name: Compute vcpkg ABI fingerprint
+        # Toolchain fingerprint for the cache key (#150 review): after a
+        # runner-image compiler upgrade vcpkg replaces installed packages
+        # whose ABI no longer matches, but actions/cache skips saving after
+        # an exact key hit - without rotating the key on compiler changes the
+        # stale entry would be restored forever and every run would repeat
+        # the dependency rebuild.
+        shell: pwsh
+        run: |
+          $msvc = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationVersion
+          if (-not $msvc) { throw "vswhere not found; cannot compute the vcpkg ABI fingerprint" }
+          "VCPKG_ABI=$msvc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "vcpkg ABI fingerprint: $msvc"
+      - name: Restore vcpkg cache
+        # Warm vcpkg state for the manifest install (issue #148): without it
+        # every run rebuilds grpc from source (~2 h). The key pins the vcpkg
+        # baseline, the toolchain fingerprint, and the manifest/triplet
+        # contents; restore-keys match only the same baseline and fingerprint,
+        # so neither a baseline bump nor a compiler upgrade ever reuses
+        # packages built from different port versions or ABIs. GitHub allows
+        # 10 GB of cache per repo: if the engine entries exceed it, narrow the
+        # cached paths (drop downloads/ first, keeping installed/, the
+        # warm-build critical part).
+        uses: actions/cache@v4
+        with:
+          path: |
+            D:\vcpkg\downloads
+            D:\vcpkg\installed
+          key: vcpkg-win-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
+          restore-keys: |
+            vcpkg-win-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-
+      - name: "Install pinned vcpkg on D drive"
         shell: pwsh
         run: |
           # The image's vcpkg lives on C:\vcpkg; its buildtrees/downloads/pkgs
           # eventually exhaust C: mid gRPC build even after cleanup. Relocate
-          # vcpkg to D: (same drive as the workspace, large data partition).
-          if (-not (Test-Path D:\vcpkg\bootstrap-vcpkg.bat)) {
-            git clone --depth 1 https://github.com/microsoft/vcpkg.git D:\vcpkg
-            & D:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
-          }
+          # vcpkg to D: (same drive as the workspace, large data partition)
+          # and pin it to VCPKG_BASELINE so the cache above is meaningful
+          # (issue #148). Bootstrap only downloads the prebuilt vcpkg.exe.
+          git init D:\vcpkg
+          git -C D:\vcpkg remote add origin https://github.com/microsoft/vcpkg.git
+          git -C D:\vcpkg fetch --depth 1 origin $env:VCPKG_BASELINE
+          git -C D:\vcpkg checkout --force FETCH_HEAD
+          & D:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
           "VCPKG_ROOT=D:\vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "VCPKG_TOOLCHAIN_FILE=D:\vcpkg\scripts\buildsystems\vcpkg.cmake" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Reclaim runner disk
@@ -140,7 +228,9 @@ jobs:
         # the Visual Studio generator, so CMAKE_CXX_FLAGS_RELEASE puts /DNDEBUG
         # on every test compile; engine/testing/include/okaki/testing/
         # assert_liveness.h is what keeps engine test asserts live (#122).
-        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_TOOLCHAIN_FILE"
+        # VCPKG_INSTALLED_DIR points the manifest install at the cached tree
+        # instead of the per-build default build/vcpkg_installed (issue #148).
+        run: cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_TOOLCHAIN_FILE" -DVCPKG_INSTALLED_DIR=D:/vcpkg/installed
       - name: Build
         run: cmake --build build --config Release
       - name: Test
@@ -148,27 +238,88 @@ jobs:
 
   engine-linux:
     name: Engine build + tests (Linux)
-    needs: changes
-    if: needs.changes.outputs.engine == 'true'
+    needs: [changes, review-gate]
+    if: needs.changes.outputs.engine == 'true' && needs.review-gate.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Compute vcpkg ABI fingerprint
+        # Same toolchain fingerprint as the Windows engine job (#150 review):
+        # the gcc version rotates the cache key when the runner image's
+        # compiler changes, so a stale-ABI entry can never keep hitting.
+        run: |
+          gcc_ver="$(gcc -dumpfullversion)"
+          [ -n "$gcc_ver" ] || { echo "gcc not found; cannot compute the vcpkg ABI fingerprint" >&2; exit 1; }
+          echo "VCPKG_ABI=$gcc_ver" >> "$GITHUB_ENV"
+          echo "vcpkg ABI fingerprint: $gcc_ver"
+      - name: Restore vcpkg cache
+        # Same scheme as the Windows engine job (issue #148); the OS prefix
+        # keeps the trees separate. See that job for the cache-budget note.
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/vcpkg/downloads
+            /home/runner/vcpkg/installed
+          key: vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
+          restore-keys: |
+            vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-
       - name: Build and test
         # Same vcpkg manifest toolchain as the certified Windows engine build
-        # (design §14.1); apt protobuf ships no CMake package config.
+        # (design §14.1); apt protobuf ships no CMake package config. The
+        # image's preinstalled vcpkg is unpinned and uncacheable, so check out
+        # VCPKG_BASELINE instead (bootstrap downloads the prebuilt tool) and
+        # point VCPKG_INSTALLED_DIR at the cached tree: manifest mode would
+        # otherwise install into build/vcpkg_installed and rebuild grpc from
+        # source on every run (issue #148). $HOME is /home/runner on
+        # GitHub-hosted Ubuntu runners, matching the cache paths above.
         run: |
+          git init "$HOME/vcpkg"
+          git -C "$HOME/vcpkg" remote add origin https://github.com/microsoft/vcpkg.git
+          git -C "$HOME/vcpkg" fetch --depth 1 origin "$VCPKG_BASELINE"
+          git -C "$HOME/vcpkg" checkout --force FETCH_HEAD
+          "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
           cmake -S engine -B build -DOKAKI_BACKEND_CUDA=ON \
-            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+            -DCMAKE_TOOLCHAIN_FILE="$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_INSTALLED_DIR="$HOME/vcpkg/installed"
           cmake --build build
           ctest --test-dir build --output-on-failure
 
   clang-tidy:
     name: Engine clang-tidy gate
-    needs: [changes, engine-linux]
-    if: needs.changes.outputs.engine == 'true'
+    needs: [changes, engine-linux, review-gate]
+    if: needs.changes.outputs.engine == 'true' && needs.review-gate.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Compute vcpkg ABI fingerprint
+        # Must equal engine-linux's fingerprint exactly: both jobs share one
+        # cache entry (#150 review).
+        run: |
+          gcc_ver="$(gcc -dumpfullversion)"
+          [ -n "$gcc_ver" ] || { echo "gcc not found; cannot compute the vcpkg ABI fingerprint" >&2; exit 1; }
+          echo "VCPKG_ABI=$gcc_ver" >> "$GITHUB_ENV"
+          echo "vcpkg ABI fingerprint: $gcc_ver"
+      - name: Restore vcpkg cache
+        # Shares the engine-linux entry (same key, same ref); this job needs
+        # engine-linux, so the entry exists by now. An exact key hit is not
+        # uploaded again, so there is no duplicate cache write.
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/vcpkg/downloads
+            /home/runner/vcpkg/installed
+          key: vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-${{ hashFiles('engine/vcpkg.json', '.github/vcpkg-triplets/*') }}
+          restore-keys: |
+            vcpkg-linux-${{ env.VCPKG_ABI }}-${{ env.VCPKG_BASELINE }}-
+      - name: Install pinned vcpkg
+        # Same pinned baseline and cached install tree as engine-linux
+        # (issue #148); the configure step must not rebuild dependencies.
+        run: |
+          git init "$HOME/vcpkg"
+          git -C "$HOME/vcpkg" remote add origin https://github.com/microsoft/vcpkg.git
+          git -C "$HOME/vcpkg" fetch --depth 1 origin "$VCPKG_BASELINE"
+          git -C "$HOME/vcpkg" checkout --force FETCH_HEAD
+          "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
       - name: Install clang-tidy
         run: |
           sudo apt-get update
@@ -181,7 +332,8 @@ jobs:
         # drops the toolchain file (observed in run 46623258576).
         run: |
           cmake -S engine -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DOKAKI_BACKEND_CUDA=ON \
-            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+            -DCMAKE_TOOLCHAIN_FILE="$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_INSTALLED_DIR="$HOME/vcpkg/installed"
       - name: Generate protobuf/gRPC stubs
         # engine_server.h #includes the generated diagnostics.grpc.pb.h, but
         # codegen is a build-time target: configure alone leaves tidy with
