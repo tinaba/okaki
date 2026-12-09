@@ -20,6 +20,9 @@ pub const OKK_MDL_GGUF_NOT_GGUF: &str = "OKK-MDL-GGUF-NOT-GGUF";
 pub const OKK_MDL_GGUF_MALFORMED: &str = "OKK-MDL-GGUF-MALFORMED";
 pub const OKK_MDL_GGUF_TOO_LARGE: &str = "OKK-MDL-GGUF-TOO-LARGE";
 pub const OKK_SEC_0103: &str = "OKK-SEC-0103";
+pub const OKK_TPL_UNSUPPORTED: &str = "OKK-TPL-UNSUPPORTED";
+pub const OKK_TPL_LIMIT: &str = "OKK-TPL-LIMIT";
+pub const OKK_TPL_MALFORMED: &str = "OKK-TPL-MALFORMED";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -38,6 +41,9 @@ pub const ALL_CODES: &[&str] = &[
     OKK_MDL_GGUF_MALFORMED,
     OKK_MDL_GGUF_TOO_LARGE,
     OKK_SEC_0103,
+    OKK_TPL_UNSUPPORTED,
+    OKK_TPL_LIMIT,
+    OKK_TPL_MALFORMED,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -191,5 +197,35 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0015",
         http: 422,
         runbook: "docs/runbooks/sec-path-escape.md",
+    },
+    ErrorSpec {
+        code: "OKK-TPL-UNSUPPORTED",
+        severity: "error",
+        component: "TPL",
+        explanation: "The model's chat template uses a statement, expression, filter, or name outside the subset documented in schema/templates/jinja-subset.yaml.",
+        remediation: "Read the rejected construct out of the model card or the GGUF `tokenizer.chat_template`, then either pick a model that ships a template within the subset or raise a scope decision; okaki never approximates an unsupported construct.",
+        kb: "OKK-KB-0016",
+        http: 422,
+        runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-TPL-LIMIT",
+        severity: "error",
+        component: "TPL",
+        explanation: "The model's chat template is larger or more deeply nested than the ceiling okaki will parse or allocate for.",
+        remediation: "Use a model with a flatter or shorter template; raising the ceiling is a documented scope change, not a runtime override.",
+        kb: "OKK-KB-0017",
+        http: 422,
+        runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-TPL-MALFORMED",
+        severity: "error",
+        component: "TPL",
+        explanation: "The model's chat template is not well-formed (unterminated tag or string literal, empty expression, broken literal, or unbalanced block).",
+        remediation: "The template is corrupted or was generated for a different engine; re-acquire the model and check the `tokenizer.chat_template` value it carries.",
+        kb: "OKK-KB-0018",
+        http: 422,
+        runbook: "docs/runbooks/chat-template-rejected.md",
     },
 ];
