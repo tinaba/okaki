@@ -495,7 +495,7 @@ Evaluated to_json(const TemplateValue& value, std::uint32_t depth, std::size_t c
             if (i != 0) {
                 out.push_back(',');
             }
-            const Evaluated item = to_json(value.elements()[i], depth + 1, ceiling);
+            Evaluated item = to_json(value.elements()[i], depth + 1, ceiling);
             if (item.tag == Evaluated::Tag::kError) {
                 return item;
             }
@@ -522,7 +522,7 @@ Evaluated to_json(const TemplateValue& value, std::uint32_t depth, std::size_t c
                 return Evaluated::fail(written);
             }
             out.push_back(':');
-            const Evaluated item = to_json(value.entries()[i].second, depth + 1, ceiling);
+            Evaluated item = to_json(value.entries()[i].second, depth + 1, ceiling);
             if (item.tag == Evaluated::Tag::kError) {
                 return item;
             }
@@ -1148,7 +1148,7 @@ RenderStatus Renderer::step() {
         return status;
     }
     case TemplateStmtKind::kOutput: {
-        const Evaluated produced = evaluate(statement.expression, 0);
+        Evaluated produced = evaluate(statement.expression, 0);
         if (produced.tag == Evaluated::Tag::kError) {
             return produced.status;
         }
@@ -1195,17 +1195,17 @@ RenderStatus Renderer::step_for(Frame& frame) {
         if (context_.lookup(opening.loop_variable) != nullptr) {
             return RenderStatus::kShadowedName;
         }
-        const Evaluated produced = evaluate(opening.expression, 0);
+        Evaluated produced = evaluate(opening.expression, 0);
         if (produced.tag == Evaluated::Tag::kError) {
             return produced.status;
         }
-        const TemplateValue& target = produced.value;
+        TemplateValue target = std::move(produced.value);
         const bool is_list = target.kind() == TemplateValue::Kind::kList;
         const bool is_string = target.kind() == TemplateValue::Kind::kString;
         if (!is_list && !is_string) {
             return RenderStatus::kNotIterable;
         }
-        // Counted before the move: `target` borrows the evaluated value. A string
+        // Counted before the move: `target` holds the moved-out iterable. A string
         // is counted in code points, which is also the pass where a byte string
         // that does not decode is refused rather than bound a byte at a time.
         std::size_t passes = 0;
@@ -1220,7 +1220,7 @@ RenderStatus Renderer::step_for(Frame& frame) {
             }
             passes = spans.size();
         }
-        frame.target = std::move(produced.value);
+        frame.target = std::move(target);
         frame.remaining = passes;
         frame.pass_offset = 0;
         frame.scope_index = scopes_.size();
@@ -1276,7 +1276,7 @@ RenderStatus Renderer::select_branch(const TemplateStatement& opening, std::uint
             body_count = branch.body_count;
             return RenderStatus::kOk;
         }
-        const Evaluated condition = evaluate(branch.condition, 0);
+        Evaluated condition = evaluate(branch.condition, 0);
         if (condition.tag == Evaluated::Tag::kError) {
             return condition.status;
         }
@@ -1343,7 +1343,7 @@ Evaluated Renderer::evaluate(std::uint32_t expression, std::uint32_t depth) {
     case TemplateExprKind::kConditional:
         return evaluate_conditional(node, depth);
     case TemplateExprKind::kNot: {
-        const Evaluated operand = evaluate(child_of(node, 0), depth + 1);
+        Evaluated operand = evaluate(child_of(node, 0), depth + 1);
         if (operand.tag == Evaluated::Tag::kError) {
             return operand;
         }
@@ -1363,7 +1363,7 @@ Evaluated Renderer::evaluate_list(const TemplateExpr& node, std::uint32_t depth)
     std::vector<TemplateValue> elements;
     elements.reserve(node.children_count);
     for (std::uint32_t i = 0; i < node.children_count; ++i) {
-        const Evaluated item = evaluate(child_of(node, i), depth + 1);
+        Evaluated item = evaluate(child_of(node, i), depth + 1);
         if (item.tag == Evaluated::Tag::kError) {
             return item;
         }
@@ -1376,7 +1376,7 @@ Evaluated Renderer::evaluate_dict(const TemplateExpr& node, std::uint32_t depth)
     std::vector<std::pair<TemplateValue, TemplateValue>> entries;
     entries.reserve(node.children_count / 2);
     for (std::uint32_t i = 0; i + 1 < node.children_count; i += 2) {
-        const Evaluated key = evaluate(child_of(node, i), depth + 1);
+        Evaluated key = evaluate(child_of(node, i), depth + 1);
         if (key.tag == Evaluated::Tag::kError) {
             return key;
         }
@@ -1386,7 +1386,7 @@ Evaluated Renderer::evaluate_dict(const TemplateExpr& node, std::uint32_t depth)
         if (key.value.kind() != TemplateValue::Kind::kString) {
             return Evaluated::fail(RenderStatus::kTypeMismatch);
         }
-        const Evaluated value = evaluate(child_of(node, i + 1), depth + 1);
+        Evaluated value = evaluate(child_of(node, i + 1), depth + 1);
         if (value.tag == Evaluated::Tag::kError) {
             return value;
         }
@@ -1396,11 +1396,11 @@ Evaluated Renderer::evaluate_dict(const TemplateExpr& node, std::uint32_t depth)
 }
 
 Evaluated Renderer::evaluate_subscript(const TemplateExpr& node, std::uint32_t depth) {
-    const Evaluated subject = evaluate(child_of(node, 0), depth + 1);
+    Evaluated subject = evaluate(child_of(node, 0), depth + 1);
     if (subject.tag == Evaluated::Tag::kError) {
         return subject;
     }
-    const Evaluated key = evaluate(child_of(node, 1), depth + 1);
+    Evaluated key = evaluate(child_of(node, 1), depth + 1);
     if (key.tag == Evaluated::Tag::kError) {
         return key;
     }
@@ -1430,11 +1430,11 @@ Evaluated Renderer::evaluate_subscript(const TemplateExpr& node, std::uint32_t d
 }
 
 Evaluated Renderer::evaluate_comparison(const TemplateExpr& node, std::uint32_t depth) {
-    const Evaluated left = evaluate(child_of(node, 0), depth + 1);
+    Evaluated left = evaluate(child_of(node, 0), depth + 1);
     if (left.tag == Evaluated::Tag::kError) {
         return left;
     }
-    const Evaluated right = evaluate(child_of(node, 1), depth + 1);
+    Evaluated right = evaluate(child_of(node, 1), depth + 1);
     if (right.tag == Evaluated::Tag::kError) {
         return right;
     }
@@ -1467,11 +1467,11 @@ Evaluated Renderer::evaluate_comparison(const TemplateExpr& node, std::uint32_t 
 }
 
 Evaluated Renderer::evaluate_membership(const TemplateExpr& node, std::uint32_t depth) {
-    const Evaluated needle = evaluate(child_of(node, 0), depth + 1);
+    Evaluated needle = evaluate(child_of(node, 0), depth + 1);
     if (needle.tag == Evaluated::Tag::kError) {
         return needle;
     }
-    const Evaluated haystack = evaluate(child_of(node, 1), depth + 1);
+    Evaluated haystack = evaluate(child_of(node, 1), depth + 1);
     if (haystack.tag == Evaluated::Tag::kError) {
         return haystack;
     }
@@ -1510,7 +1510,7 @@ Evaluated Renderer::evaluate_boolean_op(const TemplateExpr& node, std::uint32_t 
     if (node.op != TemplateBinOp::kAnd && node.op != TemplateBinOp::kOr) {
         return Evaluated::fail(RenderStatus::kTypeMismatch);
     }
-    const Evaluated left = evaluate(child_of(node, 0), depth + 1);
+    Evaluated left = evaluate(child_of(node, 0), depth + 1);
     if (left.tag == Evaluated::Tag::kError) {
         return left;
     }
@@ -1523,7 +1523,7 @@ Evaluated Renderer::evaluate_boolean_op(const TemplateExpr& node, std::uint32_t 
     if ((node.op == TemplateBinOp::kOr && flag) || (node.op == TemplateBinOp::kAnd && !flag)) {
         return Evaluated::ok(TemplateValue::boolean(flag));
     }
-    const Evaluated right = evaluate(child_of(node, 1), depth + 1);
+    Evaluated right = evaluate(child_of(node, 1), depth + 1);
     if (right.tag == Evaluated::Tag::kError) {
         return right;
     }
@@ -1536,11 +1536,11 @@ Evaluated Renderer::evaluate_boolean_op(const TemplateExpr& node, std::uint32_t 
 }
 
 Evaluated Renderer::evaluate_concat(const TemplateExpr& node, std::uint32_t depth) {
-    const Evaluated left = evaluate(child_of(node, 0), depth + 1);
+    Evaluated left = evaluate(child_of(node, 0), depth + 1);
     if (left.tag == Evaluated::Tag::kError) {
         return left;
     }
-    const Evaluated right = evaluate(child_of(node, 1), depth + 1);
+    Evaluated right = evaluate(child_of(node, 1), depth + 1);
     if (right.tag == Evaluated::Tag::kError) {
         return right;
     }
@@ -1574,7 +1574,7 @@ Evaluated Renderer::evaluate_concat(const TemplateExpr& node, std::uint32_t dept
 Evaluated Renderer::evaluate_conditional(const TemplateExpr& node, std::uint32_t depth) {
     // The condition first, and then exactly one operand: the unselected one is
     // never evaluated, so a failing branch cannot fail the render.
-    const Evaluated condition = evaluate(child_of(node, 1), depth + 1);
+    Evaluated condition = evaluate(child_of(node, 1), depth + 1);
     if (condition.tag == Evaluated::Tag::kError) {
         return condition;
     }
@@ -1589,14 +1589,14 @@ Evaluated Renderer::evaluate_filter(const TemplateExpr& node, std::uint32_t dept
     if (node.children_count == 0) {
         return Evaluated::fail(RenderStatus::kTypeMismatch);
     }
-    const Evaluated subject = evaluate(child_of(node, 0), depth + 1);
+    Evaluated subject = evaluate(child_of(node, 0), depth + 1);
     if (subject.tag == Evaluated::Tag::kError) {
         return subject;
     }
     std::vector<TemplateValue> arguments;
     arguments.reserve(node.children_count - 1);
     for (std::uint32_t i = 1; i < node.children_count; ++i) {
-        const Evaluated argument = evaluate(child_of(node, i), depth + 1);
+        Evaluated argument = evaluate(child_of(node, i), depth + 1);
         if (argument.tag == Evaluated::Tag::kError) {
             return argument;
         }
