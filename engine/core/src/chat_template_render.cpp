@@ -2,11 +2,16 @@
 // contract and schema/templates/jinja-subset.yaml for the normative lists.
 #include "okaki/chat_template_render.h"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
+#include <limits>
 #include <memory>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace okaki::loader {
 namespace {
@@ -46,17 +51,16 @@ OperandKind operand_kind(const TemplateValue& value) noexcept {
     return OperandKind::kNull;
 }
 
-// An integer and a float count as like operands: the subset's comparison rule is
-// about not comparing unrelated domains (a string against a list), not about
-// refusing the one widening its own numeric literals already allow. Every other
-// pair must match exactly.
+// Like operands: the subset's comparison rule (`supported.expressions.comparison`,
+// "compares like operands only; mixed operand types are a render error") is stated
+// over the operand kinds the same list defines, and integer and float are two of
+// them. So an integer compared with a float is refused rather than widened: a
+// widening would compare the pair through a `double`, and two distinct large
+// integers collapse onto one `double`, which is an answer the subset never gave.
+// Numeric equality and ordering are decided separately, over exact operands, where
+// a float on one side still compares against an integer on the other.
 bool operands_compare_like(OperandKind left, OperandKind right) noexcept {
-    if (left == right) {
-        return true;
-    }
-    const bool numeric_left = left == OperandKind::kInteger || left == OperandKind::kFloat;
-    const bool numeric_right = right == OperandKind::kInteger || right == OperandKind::kFloat;
-    return numeric_left && numeric_right;
+    return left == right;
 }
 
 bool as_double(const TemplateValue& value, double& out) noexcept {
@@ -114,6 +118,13 @@ struct Frame {
     // evaluated yet. `started` is what tells a frame that has not begun from one
     // that has simply run out of passes.
     std::size_t scope_index = 0;
+    // kFor over a string: the byte offset the next pass binds, or 0 for a list.
+    // Held on the frame because the frame is what survives between passes, so each
+    // pass advances from where the last one stopped instead of walking the sequence
+    // again — and, for a long string, walking it again per pass would make the loop
+    // quadratic. An offset rather than a width, because code points in one string
+    // are not all the same width.
+    std::size_t pass_offset = 0;
     bool started = false;
 };
 
@@ -260,6 +271,50 @@ Evaluated scalar_text(const TemplateValue& value) {
     return Evaluated::fail(RenderStatus::kTypeMismatch);
 }
 
+// --- string sequences ----------------------------------------------------------
+
+// Whether `size` bytes cannot be built inside `ceiling`. The ceiling is an upper
+// bound rather than a one-past-the-end, so exactly `ceiling` bytes fit; this is the
+// same reading `append_text` gives the document ceiling. The default ceiling is the
+// largest `std::size_t`, so a caller that passes no bound keeps building as it
+// always did.
+bool out_would_exceed(std::size_t ceiling, std::size_t size) noexcept {
+    return size > ceiling;
+}
+
+// The subset treats a string as a sequence of characters for `length`, `first`,
+// `last` and `{% for %}` binding. Counting bytes would answer those with a
+// different number for every non-ASCII text, and slicing bytes would emit a
+// fragment that is not valid UTF-8 — the same text `tojson` reads as code points.
+// So the sequence operations decode, and a byte string that does not decode has no
+// code points to count: it is a type mismatch rather than a guess.
+//
+// `decode_utf8` already holds the whole rejection rule — truncated sequence,
+// continuation byte out of place, overlong encoding, encoded surrogate, code
+// point past U+10FFFF — so these count and slice with it instead of restating it.
+
+// The byte length of the code point starting at `text[begin]`, or 0 when it does
+// not start one. `decode_utf8`, defined below, holds the rejection rule.
+std::size_t utf8_sequence_length(std::string_view text, std::size_t begin) noexcept;
+
+// The code points in `text`, or 0 when any of them fails to decode. `out` receives
+// one entry per code point: its byte span within `text`, so a slice stays a view
+// onto the original and copying the text is never needed to answer `first`.
+std::size_t utf8_code_point_spans(std::string_view text, std::vector<std::pair<std::size_t, std::size_t>>& out) {
+    out.clear();
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t length = utf8_sequence_length(text, i);
+        if (length == 0) {
+            out.clear();
+            return 0;
+        }
+        out.emplace_back(i, length);
+        i += length;
+    }
+    return out.size();
+}
+
 // --- tojson --------------------------------------------------------------------
 
 void write_unicode_escape(std::uint32_t unit, std::string& out) {
@@ -314,12 +369,31 @@ bool decode_utf8(std::string_view text, std::size_t begin, std::uint32_t& code_p
     return true;
 }
 
+std::size_t utf8_sequence_length(std::string_view text, std::size_t begin) noexcept {
+    std::uint32_t code_point = 0;
+    if (!decode_utf8(text, begin, code_point)) {
+        return 0;
+    }
+    return code_point < 0x80U ? 1 : (code_point < 0x800U ? 2 : (code_point < 0x10000U ? 3 : 4));
+}
+
 // Writes `text` as one JSON string. The spec escapes quote, backslash, control
 // characters, and every non-ASCII code point as \uXXXX, with no insignificant
 // whitespace and no escaping of the forward slash.
-RenderStatus write_json_escaped(std::string_view text, std::string& out) {
+//
+// `ceiling` bounds `out` as it grows. Escaping multiplies length — up to six bytes
+// per non-ASCII character, twelve per supplementary one — so a string that fits
+// the ceiling can serialise to several times its own size, and stopping only when
+// the result is appended would build the whole thing first. A refusal here is
+// `kOutputTooLarge`, not `kBadStringEscape`: the text was well formed, the bound
+// was not reachable.
+RenderStatus write_json_escaped(std::string_view text, std::string& out,
+                                std::size_t ceiling = static_cast<std::size_t>(-1)) {
     out.push_back('"');
     for (std::size_t i = 0; i < text.size();) {
+        if (out_would_exceed(ceiling, out.size())) {
+            return RenderStatus::kOutputTooLarge;
+        }
         const unsigned char byte = static_cast<unsigned char>(text[i]);
         if (byte < 0x80U) {
             switch (byte) {
@@ -375,9 +449,15 @@ RenderStatus write_json_escaped(std::string_view text, std::string& out) {
 // Serialises one value. Nesting is bounded by the same guard the evaluator uses,
 // because a `tojson` subject is a value the template already built from list and
 // dict literals the parser bounded.
-Evaluated to_json(const TemplateValue& value, std::uint32_t depth = 0);
+//
+// `ceiling` bounds the serialisation as it is built. Escaping is where a value
+// grows: one non-ASCII character becomes six bytes and a surrogate pair becomes
+// twelve, so a subject that fits the ceiling can serialise to several times that.
+// Bounding only what gets appended would let the whole document be built first.
+Evaluated to_json(const TemplateValue& value, std::uint32_t depth = 0,
+                  std::size_t ceiling = static_cast<std::size_t>(-1));
 
-Evaluated to_json(const TemplateValue& value, std::uint32_t depth) {
+Evaluated to_json(const TemplateValue& value, std::uint32_t depth, std::size_t ceiling) {
     if (depth > kMaxFrameDepth) {
         return Evaluated::fail(RenderStatus::kOutputTooLarge);
     }
@@ -399,20 +479,28 @@ Evaluated to_json(const TemplateValue& value, std::uint32_t depth) {
             return Evaluated::fail(RenderStatus::kTypeMismatch);
         }
         break;
-    case TemplateValue::Kind::kString:
-        if (write_json_escaped(value.text(), out) != RenderStatus::kOk) {
-            return Evaluated::fail(RenderStatus::kBadStringEscape);
+    case TemplateValue::Kind::kString: {
+        // The two refusals are different failures: a malformed sequence is a bad
+        // value, a ceiling is a bound the caller set. Collapsing them here would
+        // report an oversized document as a corrupt one.
+        const RenderStatus written = write_json_escaped(value.text(), out, ceiling);
+        if (written != RenderStatus::kOk) {
+            return Evaluated::fail(written);
         }
         break;
+    }
     case TemplateValue::Kind::kList: {
         out.push_back('[');
         for (std::size_t i = 0; i < value.elements().size(); ++i) {
             if (i != 0) {
                 out.push_back(',');
             }
-            const Evaluated item = to_json(value.elements()[i], depth + 1);
+            const Evaluated item = to_json(value.elements()[i], depth + 1, ceiling);
             if (item.tag == Evaluated::Tag::kError) {
                 return item;
+            }
+            if (out_would_exceed(ceiling, out.size() + item.value.text().size())) {
+                return Evaluated::fail(RenderStatus::kOutputTooLarge);
             }
             out.append(item.value.text());
         }
@@ -429,13 +517,17 @@ Evaluated to_json(const TemplateValue& value, std::uint32_t depth) {
             if (key.kind() != TemplateValue::Kind::kString) {
                 return Evaluated::fail(RenderStatus::kTypeMismatch);
             }
-            if (write_json_escaped(key.text(), out) != RenderStatus::kOk) {
-                return Evaluated::fail(RenderStatus::kBadStringEscape);
+            const RenderStatus written = write_json_escaped(key.text(), out, ceiling);
+            if (written != RenderStatus::kOk) {
+                return Evaluated::fail(written);
             }
             out.push_back(':');
-            const Evaluated item = to_json(value.entries()[i].second, depth + 1);
+            const Evaluated item = to_json(value.entries()[i].second, depth + 1, ceiling);
             if (item.tag == Evaluated::Tag::kError) {
                 return item;
+            }
+            if (out_would_exceed(ceiling, out.size() + item.value.text().size())) {
+                return Evaluated::fail(RenderStatus::kOutputTooLarge);
             }
             out.append(item.value.text());
         }
@@ -464,50 +556,178 @@ std::string_view trim_ascii(std::string_view text) noexcept {
     return text.substr(begin, end - begin);
 }
 
-// A decimal parse that accepts an optional leading sign and nothing else, so
-// `"12 "` and `"1e3"` are refused rather than truncated to a prefix.
+// The spelling both decimal filters accept: an optional `-`, then digits, then at
+// most one `.`, with nothing before, between or after them. The subset's `int` and
+// `float` say "decimal ... parse of a string" and refuse a malformed decimal
+// string, so the accepted spelling is the subset's own and not `from_chars`'.
+//
+// A `-` is admitted because the literal grammar spells one: `parse_number` reads a
+// leading hyphen as part of a number, so `{{ -1 }}` is a template the subset
+// accepts and a `int` operand may carry the sign. A `+` is not, because no literal
+// in `supported.expressions.syntax` spells it. So the sign is admitted only where
+// the subset itself writes it, and everything else `std::from_chars` would also
+// accept — an exponent, a thousands separator, a sign inside the digits — is
+// refused.
+//
+// The spelling is validated here rather than left to `from_chars`, because
+// `from_chars` is not the subset's grammar: its floating-point overload also
+// accepts the non-finite spellings `inf`, `nan` and their case variants, which
+// would let a condition compare against a value the subset cannot write.
+//
+// Returns false when the text is not that spelling at all. `body` is the span
+// without the sign, which is what a caller then splits at the point and assembles
+// digits from.
+bool scan_decimal_spelling(std::string_view text, std::string_view& body) {
+    std::size_t i = 0;
+    if (i < text.size() && text[i] == '-') {
+        ++i;
+    }
+    body = text.substr(i);
+    while (i < text.size() && (text[i] >= '0' && text[i] <= '9' || text[i] == '.')) {
+        ++i;
+    }
+    // A bare sign or a bare point is not a decimal.
+    if (body.empty()) {
+        return false;
+    }
+    // Trailing content of any kind: `"12 "`, `"1e3"`, `"1.5.5"`.
+    return i == text.size();
+}
+
+// A decimal integer parse that admits a leading `-` and nothing else, so `"12 "`,
+// `"1e3"` and `"+12"` are refused rather than truncated to a prefix or read past
+// the sign.
+//
+// The digits are assembled by hand rather than handed to `std::from_chars`, whose
+// integer overload also admits a leading `+` — a spelling the subset has no
+// literal for. Refusing it here keeps the parse to the subset's own grammar.
 bool parse_integer_strict(std::string_view text, std::int64_t& out) noexcept {
-    if (text.empty()) {
-        return false;
+    const bool negative = !text.empty() && text[0] == '-';
+    if (negative) {
+        text = text.substr(1);
     }
-    const char* first = text.data();
-    const char* last = first + text.size();
-    auto result = std::from_chars(first, last, out);
-    if (result.ec != std::errc{} || result.ptr != last) {
-        return false;
+    std::int64_t magnitude = 0;
+    for (const char digit : text) {
+        if (digit < '0' || digit > '9') {
+            return false;
+        }
+        const std::int64_t next = magnitude * 10 + static_cast<std::int64_t>(digit - '0');
+        // Wrapped past the signed range. Refused rather than saturated, because a
+        // saturated value compares equal to a real one.
+        if (next < magnitude || next > std::numeric_limits<std::int64_t>::max()) {
+            return false;
+        }
+        magnitude = next;
     }
+    out = negative ? -magnitude : magnitude;
     return true;
 }
 
+// A decimal float parse. A `.` is admitted where the spelling carries one, so
+// `"1.5"` and `".5"` parse and `"1.5f"`, `"1_000"`, `"1e3"` and `"+1.5"` do not.
+// The parsed value must be finite: the subset has no literal for infinity or NaN,
+// so a value that is not finite has neither a rendering nor an ordering.
+//
+// The digits are assembled from both sides of the point rather than handed to
+// `from_chars` whole, because that overload is also where the non-finite spellings
+// come from. A `double` holds at most 17 significant digits, so a longer run is
+// refused instead of being rounded by a rule the subset does not state.
+//
+// The whole value is assembled as one unsigned run and divided by ten to the power
+// of the fractional length. Leading zeros need no correction of their own: they
+// contribute nothing to the run they precede, so `"007"` and `"7"` assemble the
+// same digits, and `"0.0001"` and `"0000.0001"` land on the same value.
 bool parse_double_strict(std::string_view text, double& out) noexcept {
-    if (text.empty()) {
+    std::string_view body;
+    if (!scan_decimal_spelling(text, body)) {
         return false;
     }
-    const char* first = text.data();
-    const char* last = first + text.size();
-    auto result = std::from_chars(first, last, out);
-    if (result.ec != std::errc{} || result.ptr != last) {
+    const std::size_t point = body.find('.');
+    std::string_view integer_part = body;
+    std::string_view fraction_part;
+    std::size_t fraction_digits = 0;
+    if (point != std::string_view::npos) {
+        // Two points are not a decimal. One is a fractional part, which may be
+        // empty on either side: `"1."` and `".5"` are decimals.
+        if (body.find('.', point + 1) != std::string_view::npos) {
+            return false;
+        }
+        integer_part = body.substr(0, point);
+        fraction_part = body.substr(point + 1);
+        fraction_digits = fraction_part.size();
+    }
+    // A point and a sign are not a number, so `"."` and `"-."` are refused rather
+    // than read as zero.
+    if (body.find_first_of("0123456789") == std::string_view::npos) {
         return false;
     }
-    return true;
+    // Digits that carry value, counted across both sides of the point as one run.
+    // Leading zeros place the run and are not part of it, so `"0.0001"` is one
+    // significant digit and not five, and `"007"` is one and not three.
+    const std::array<std::string_view, 2> parts{integer_part, fraction_part};
+    std::size_t significant = 0;
+    bool carrying = false;
+    for (const std::string_view part : parts) {
+        for (const char c : part) {
+            carrying = carrying || c != '0';
+            significant += carrying ? 1U : 0U;
+        }
+    }
+    if (significant > 17) {
+        return false;
+    }
+    // Both sides are assembled as one digit run. Leading zeros contribute nothing
+    // to it, which is what makes the division below the only placement needed.
+    std::uint64_t digits = 0;
+    for (const std::string_view part : parts) {
+        for (const char c : part) {
+            if (c >= '0' && c <= '9') {
+                digits = digits * 10U + static_cast<std::uint64_t>(c - '0');
+            }
+        }
+    }
+    out = static_cast<double>(digits);
+    // The fractional digits are what place the run: it was assembled as one integer,
+    // so ten to their count divides it back to the decimal it was written as.
+    if (fraction_digits != 0) {
+        out /= std::pow(10.0, static_cast<double>(fraction_digits));
+    }
+    // The sign is applied last, because the magnitude is what has to stay inside
+    // the double's range: a run of digits just below the overflow boundary is a
+    // finite decimal even though it would not fit a `std::int64_t`, and refusing
+    // it would be a rule about the accumulator rather than about the subset.
+    if (!text.empty() && text[0] == '-') {
+        out = -out;
+    }
+    return std::isfinite(out);
 }
 
 // Replaces every non-overlapping occurrence of `old` with `new`, which is what
 // the spec's `replace` says. An empty `old` is refused rather than inserted
 // between every character, because the subset gives no rule for it.
+//
+// A replacement longer than the text it replaces makes the result longer than the
+// subject, so the result is metered against `ceiling` as it is built and the
+// allocation stops there instead of after the whole substitution.
 Evaluated replace_all(std::string_view subject, std::string_view old_text,
-                      std::string_view new_text) {
+                      std::string_view new_text, std::size_t ceiling) {
     if (old_text.empty()) {
         return Evaluated::fail(RenderStatus::kTypeMismatch);
     }
     std::string out;
-    out.reserve(subject.size());
+    out.reserve(std::min(subject.size(), ceiling));
     std::size_t cursor = 0;
     while (cursor <= subject.size()) {
         const std::size_t hit = subject.find(old_text, cursor);
         if (hit == std::string_view::npos) {
+            if (out.size() + subject.size() - cursor > ceiling) {
+                return Evaluated::fail(RenderStatus::kOutputTooLarge);
+            }
             out.append(subject.substr(cursor));
             break;
+        }
+        if (out.size() + (hit - cursor) + new_text.size() > ceiling) {
+            return Evaluated::fail(RenderStatus::kOutputTooLarge);
         }
         out.append(subject.substr(cursor, hit - cursor));
         out.append(new_text);
@@ -518,8 +738,17 @@ Evaluated replace_all(std::string_view subject, std::string_view old_text,
 
 // Applies one allowlisted filter. The parser validates the name and the argument
 // count; this checks the operand kinds, which the spec lists as rejections.
+//
+// `ceiling` is the largest result this filter may build. `append_text` bounds what
+// reaches the document, and it is the only place that bound is enforced — but a
+// filter builds its result on its own before any of it is appended, so without
+// this an expanding template (`{{ "a" | replace("a", long_text) }}` over a long
+// subject, or a `join` of a long list) allocates far past `max_output_bytes` and
+// only then refuses. Refusing at construction is the same refusal, made before the
+// memory is spent. A filter that can only shrink or reorder its subject — `trim`,
+// `lower`, `upper` — is never refused by a ceiling its subject already fits.
 Evaluated apply_filter(std::string_view name, const TemplateValue& subject,
-                       const std::vector<TemplateValue>& arguments) {
+                       const std::vector<TemplateValue>& arguments, std::size_t ceiling) {
     if (arguments.size() > kMaxFilterArgumentsAtEval) {
         return Evaluated::fail(RenderStatus::kTypeMismatch);
     }
@@ -532,7 +761,13 @@ Evaluated apply_filter(std::string_view name, const TemplateValue& subject,
     }
     if (name == "length") {
         if (kind == OperandKind::kString) {
-            return Evaluated::ok(TemplateValue::integer(static_cast<std::int64_t>(subject.text().size())));
+            // Characters, not bytes: a code-point walk over the text, so the same
+            // string answers the same count whatever it is written in.
+            std::vector<std::pair<std::size_t, std::size_t>> spans;
+            if (utf8_code_point_spans(subject.text(), spans) == 0) {
+                return Evaluated::fail(RenderStatus::kTypeMismatch);
+            }
+            return Evaluated::ok(TemplateValue::integer(static_cast<std::int64_t>(spans.size())));
         }
         if (kind == OperandKind::kList) {
             return Evaluated::ok(TemplateValue::integer(static_cast<std::int64_t>(subject.elements().size())));
@@ -551,8 +786,18 @@ Evaluated apply_filter(std::string_view name, const TemplateValue& subject,
             if (subject.text().empty()) {
                 return Evaluated::fail(RenderStatus::kTypeMismatch);
             }
-            const std::size_t index = name == "first" ? 0 : subject.text().size() - 1;
-            return Evaluated::ok(TemplateValue::string(std::string(1, subject.text()[index])));
+            // The first or last *character*. Slicing one byte out of a multi-byte
+            // sequence would return a fragment that is not a character and not
+            // valid UTF-8, so the walk finds the code point and the slice takes
+            // its whole span.
+            std::vector<std::pair<std::size_t, std::size_t>> spans;
+            const std::size_t count = utf8_code_point_spans(subject.text(), spans);
+            if (count == 0) {
+                return Evaluated::fail(RenderStatus::kTypeMismatch);
+            }
+            const auto& [begin, length] = name == "first" ? spans.front() : spans.back();
+            return Evaluated::ok(
+                TemplateValue::string(std::string(subject.text().substr(begin, length))));
         }
         return Evaluated::fail(RenderStatus::kTypeMismatch);
     }
@@ -565,12 +810,19 @@ Evaluated apply_filter(std::string_view name, const TemplateValue& subject,
         }
         const std::string& separator = arguments[0].text();
         std::string out;
+        out.reserve(ceiling);
         for (std::size_t i = 0; i < subject.elements().size(); ++i) {
             if (operand_kind(subject.elements()[i]) != OperandKind::kString) {
                 return Evaluated::fail(RenderStatus::kTypeMismatch);
             }
             if (i != 0) {
+                if (out.size() + separator.size() > ceiling) {
+                    return Evaluated::fail(RenderStatus::kOutputTooLarge);
+                }
                 out.append(separator);
+            }
+            if (out.size() + subject.elements()[i].text().size() > ceiling) {
+                return Evaluated::fail(RenderStatus::kOutputTooLarge);
             }
             out.append(subject.elements()[i].text());
         }
@@ -598,7 +850,7 @@ Evaluated apply_filter(std::string_view name, const TemplateValue& subject,
             operand_kind(arguments[1]) != OperandKind::kString) {
             return Evaluated::fail(RenderStatus::kTypeMismatch);
         }
-        return replace_all(subject.text(), arguments[0].text(), arguments[1].text());
+        return replace_all(subject.text(), arguments[0].text(), arguments[1].text(), ceiling);
     }
     if (name == "int") {
         if (kind == OperandKind::kInteger) {
@@ -627,7 +879,7 @@ Evaluated apply_filter(std::string_view name, const TemplateValue& subject,
         return Evaluated::ok(TemplateValue::real(number));
     }
     if (name == "tojson") {
-        return to_json(subject);
+        return to_json(subject, 0, ceiling);
     }
     // Unreachable: the parser refuses every filter outside the allowlist.
     return Evaluated::fail(RenderStatus::kTypeMismatch);
@@ -638,7 +890,17 @@ Evaluated apply_filter(std::string_view name, const TemplateValue& subject,
 // Equality, which the subset defines for every value kind. An integer and a
 // float are different kinds but still comparable, so the numeric case is settled
 // before the kind check; everything else must match kind exactly.
+//
+// Two integers are compared as integers, not widened to `double` first. A `double`
+// has a 53-bit mantissa, so widening loses the low bits of anything past 2^53 and
+// two different integers collapse onto one float: `9007199254740993 ==
+// 9007199254740992` would answer true. Widening stays for the mixed case, where
+// there is no narrower common type to compare in.
 bool values_equal(const TemplateValue& left, const TemplateValue& right) {
+    if (left.kind() == TemplateValue::Kind::kInteger &&
+        right.kind() == TemplateValue::Kind::kInteger) {
+        return left.integer() == right.integer();
+    }
     double a = 0.0;
     double b = 0.0;
     if (as_double(left, a) && as_double(right, b)) {
@@ -693,6 +955,7 @@ bool values_equal(const TemplateValue& left, const TemplateValue& right) {
     return false;
 }
 
+
 // The ordering the subset allows: strings compare by bytes, numbers numerically.
 // Returns false when the operands have no ordering at all, which is how a
 // `<` over a list or a boolean is refused rather than answered with a guess.
@@ -700,6 +963,16 @@ bool ordering_sign(const TemplateValue& left, const TemplateValue& right, int& o
     if (operand_kind(left) == OperandKind::kString) {
         const int raw = left.text().compare(right.text());
         out = raw < 0 ? -1 : (raw > 0 ? 1 : 0);
+        return true;
+    }
+    // Two integers are ordered as integers. Widening them to `double` first would
+    // order equal the values past 2^53 that this subset says are distinct, so the
+    // widening stays reserved for the mixed case.
+    if (left.kind() == TemplateValue::Kind::kInteger &&
+        right.kind() == TemplateValue::Kind::kInteger) {
+        const std::int64_t a = left.integer();
+        const std::int64_t b = right.integer();
+        out = a < b ? -1 : (a > b ? 1 : 0);
         return true;
     }
     double a = 0.0;
@@ -932,11 +1205,24 @@ RenderStatus Renderer::step_for(Frame& frame) {
         if (!is_list && !is_string) {
             return RenderStatus::kNotIterable;
         }
-        // Counted before the move: `target` borrows the evaluated value.
-        const std::size_t passes = is_list ? target.elements().size()
-                                           : static_cast<std::size_t>(target.text().size());
+        // Counted before the move: `target` borrows the evaluated value. A string
+        // is counted in code points, which is also the pass where a byte string
+        // that does not decode is refused rather than bound a byte at a time.
+        std::size_t passes = 0;
+        if (is_list) {
+            passes = target.elements().size();
+        } else {
+            // The count is the code points, which is also where a string that does
+            // not decode is refused rather than bound a byte at a time.
+            std::vector<std::pair<std::size_t, std::size_t>> spans;
+            if (utf8_code_point_spans(target.text(), spans) == 0) {
+                return RenderStatus::kTypeMismatch;
+            }
+            passes = spans.size();
+        }
         frame.target = std::move(produced.value);
         frame.remaining = passes;
+        frame.pass_offset = 0;
         frame.scope_index = scopes_.size();
         LoopScope scope;
         scope.name = std::string(opening.loop_variable);
@@ -960,7 +1246,16 @@ RenderStatus Renderer::step_for(Frame& frame) {
     if (target.kind() == TemplateValue::Kind::kList) {
         scopes_[frame.scope_index].value = target.elements()[frame.cursor];
     } else {
-        scopes_[frame.scope_index].value = TemplateValue::string(std::string(1, target.text()[frame.cursor]));
+        // One code point per pass, so a multi-byte character binds as the whole
+        // sequence rather than as one of its bytes. `pass_offset` carries the byte
+        // position and advances by the width of the sequence it lands on, so a
+        // string that mixes two- and three-byte code points still binds one whole
+        // code point at a time. The setup pass proved the text decodes, so the walk
+        // here cannot stop early.
+        const std::size_t length = utf8_sequence_length(target.text(), frame.pass_offset);
+        scopes_[frame.scope_index].value = TemplateValue::string(
+            std::string(target.text().substr(frame.pass_offset, length)));
+        frame.pass_offset += length;
     }
     ++frame.cursor;
     // The body goes on top of the loop frame rather than in its place, so the loop
@@ -1182,7 +1477,18 @@ Evaluated Renderer::evaluate_membership(const TemplateExpr& node, std::uint32_t 
     }
     bool contains = false;
     if (haystack.value.kind() == TemplateValue::Kind::kList) {
+        // Membership settles equality, and the subset has no rule for equality
+        // across operand kinds. So a pair that cannot be compared is a refusal
+        // rather than a `false` the comparison would not have given.
         for (const TemplateValue& element : haystack.value.elements()) {
+            // The operands the subset compares are the operand kinds, not the value
+            // kinds. That distinction is the whole of this refusal: an integer and a
+            // float are different operand kinds, so the pair below is one the subset
+            // does not compare, and answering it from a widening would be a rule the
+            // subset does not have.
+            if (operand_kind(element) != operand_kind(needle.value)) {
+                return Evaluated::fail(RenderStatus::kTypeMismatch);
+            }
             if (values_equal(element, needle.value)) {
                 contains = true;
                 break;
@@ -1238,13 +1544,25 @@ Evaluated Renderer::evaluate_concat(const TemplateExpr& node, std::uint32_t dept
     if (right.tag == Evaluated::Tag::kError) {
         return right;
     }
+    // `+` is the one operator that builds a value larger than either operand, so
+    // it is metered against the room left under `max_output_bytes` before the copy
+    // is made: a template that concatenates its way past the ceiling is refused for
+    // the size it asked for, not for the memory it spent asking.
+    const std::size_t ceiling =
+        limits_.max_output_bytes > out_.size() ? limits_.max_output_bytes - out_.size() : 0;
     if (left.value.kind() == TemplateValue::Kind::kString &&
         right.value.kind() == TemplateValue::Kind::kString) {
+        if (left.value.text().size() + right.value.text().size() > ceiling) {
+            return Evaluated::fail(RenderStatus::kOutputTooLarge);
+        }
         return Evaluated::ok(TemplateValue::string(left.value.text() + right.value.text()));
     }
     if (left.value.kind() == TemplateValue::Kind::kList &&
         right.value.kind() == TemplateValue::Kind::kList) {
         std::vector<TemplateValue> elements = left.value.elements();
+        if (elements.size() + right.value.elements().size() > ceiling) {
+            return Evaluated::fail(RenderStatus::kOutputTooLarge);
+        }
         elements.insert(elements.end(), right.value.elements().begin(), right.value.elements().end());
         return Evaluated::ok(TemplateValue::list(std::move(elements)));
     }
@@ -1284,7 +1602,11 @@ Evaluated Renderer::evaluate_filter(const TemplateExpr& node, std::uint32_t dept
         }
         arguments.push_back(std::move(argument.value));
     }
-    return apply_filter(node.text, subject.value, arguments);
+    // A filter may build up to the whole ceiling: the room left under
+    // `max_output_bytes` from what is already in the document.
+    const std::size_t ceiling =
+        limits_.max_output_bytes > out_.size() ? limits_.max_output_bytes - out_.size() : 0;
+    return apply_filter(node.text, subject.value, arguments, ceiling);
 }
 
 }  // namespace
@@ -1386,6 +1708,12 @@ RenderStatus render_chat_template(const TemplateAst& ast, const TemplateContext&
     // partially rendered prompt is not a prompt and the caller should not have
     // to truncate to a length it never tracked.
     const std::size_t prefix = out.size();
+    // A caller that hands in an `out` which is already at or past the ceiling — a
+    // document assembled from several renders — leaves no room for this one, so it
+    // is refused before any work rather than after the document has grown past it.
+    if (limits.max_output_bytes < out.size()) {
+        return RenderStatus::kOutputTooLarge;
+    }
     Renderer renderer(ast, context, limits, out);
     const RenderStatus status = renderer.run();
     if (status != RenderStatus::kOk) {

@@ -14,6 +14,7 @@
 //     empty string would emit a prompt that looks fine; these assert the status.
 //   * The ceiling tests. Each passes a `RenderLimits` narrower than the default,
 //     so ignoring `max_output_bytes` fails instead of passing on a big buffer.
+#include <cassert>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -85,6 +86,35 @@ TemplateContext standard_context(bool include_unk_token = true, bool generation_
     return context;
 }
 
+// The same closed context, with one declared name re-carried as text whose bytes
+// and code points disagree.
+//
+// The names a template may name are a closed list — `kContextVariables` in
+// chat_template_parse.cpp is the whole of it — so a test that wants a longer string
+// cannot invent one. Re-declaring `messages[1].content` and `tools` keeps the
+// schema untouched while still giving the tests values no byte-indexed renderer can
+// handle by accident: the assistant's content is eight bytes of UTF-8 holding four
+// code points (U+00E9 twice, then U+65E5 and U+65AC), and the tool list is one code
+// point per element at two different widths.
+//
+// `declare` refuses a duplicate name, so the whole conversation is restated here
+// rather than patched onto `standard_context()`.
+TemplateContext wide_context() {
+        TemplateContext context;
+        context.declare("messages", TemplateValue::list(
+                                       {TemplateValue::mapping({pair(str("role"), str("user")),
+                                                                pair(str("content"), str("  hi  "))}),
+                                        TemplateValue::mapping(
+                                           {pair(str("role"), str("assistant")),
+                                            pair(str("content"), str("\xc3\xa9\xc3\xa9\xe6\x97\xa5\xe6\x97\xa5"))})}));
+        context.declare("tools", TemplateValue::list({str("\xc3\xa9"), str("\xe6\x97\xa5")}));
+        context.declare("add_generation_prompt", TemplateValue::boolean(false));
+        context.declare("bos_token", str("<s>"));
+        context.declare("eos_token", str("</s>"));
+        context.declare("unk_token", str("<unk>"));
+        return context;
+}
+
 // --- rendering ----------------------------------------------------------------
 
 // Parses for a test that renders the same AST more than once, or renders into a
@@ -100,7 +130,8 @@ TemplateAst parse_into(std::string_view source) {
 std::string render(std::string_view source, const TemplateContext& context,
                    const RenderLimits& limits = RenderLimits{}) {
     std::string out;
-    assert(render_chat_template(parse_into(source), context, limits, out) == RenderStatus::kOk);
+    assert(render_chat_template(parse_into(source), context, limits, out) ==
+           RenderStatus::kOk);
     return out;
 }
 
@@ -357,14 +388,67 @@ void test_malformed_operand_combinations() {
     assert(status_of("{{ \"12abc\" | int }}", context) == RenderStatus::kTypeMismatch);
     assert(status_of("{{ \"\" | float }}", context) == RenderStatus::kTypeMismatch);
     assert(status_of("{{ true | int }}", context) == RenderStatus::kTypeMismatch);
+    // `std::from_chars` accepts a leading `+` for integers and `inf` / `nan` for
+    // floats. Neither spelling is in the subset, and a float with neither a
+    // rendering nor an ordering cannot be written as a literal either, so both are
+    // refused rather than parsed.
+    assert(status_of("{{ \"+12\" | int }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ \"inf\" | float }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ \"nan\" | float }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ \"1_000\" | float }}", context) == RenderStatus::kTypeMismatch);
+}
+
+// A decimal the subset can write is the one it parses: see
+// `schema/templates/jinja-subset.yaml` `supported.filters`.
+void test_decimal_syntax_is_the_subsets() {
+    const TemplateContext context = standard_context();
+    // A sign is part of the accepted spelling, and so is a fractional part written
+    // with nothing before the point.
+    assert(render("{{ \"-12\" | int }}", context) == "-12");
+    assert(render("{{ \"-0.5\" | float }}", context) == "-0.5");
+    assert(render("{{ \".5\" | float }}", context) == "0.5");
+    assert(render("{{ \"0\" | int }}", context) == "0");
+    // Leading zeros place a digit rather than adding one, so they change neither
+    // the value nor the count of significant digits. A parser that divided the run
+    // by ten to the power of its own leading zeros would answer 0.12 for "0012".
+    assert(render("{{ \"0012\" | float }}", context) == "12");
+    assert(render("{{ \"007.5\" | float }}", context) == "7.5");
+    assert(render("{{ \"00.50\" | float }}", context) == "0.5");
+    // The same value spelled with zeros on both sides of the point. Compared
+    // against another rendering rather than a literal: which of fixed and
+    // scientific notation the shortest round-trip form uses is not fixed.
+    assert(render("{{ \"0000.0001\" | float }}", context) == render("{{ \"0.0001\" | float }}", context));
+    // A sign or a point on its own is not a decimal, however little else the
+    // accepted spelling allows.
+    assert(status_of("{{ \".\" | float }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ \"-.5\" | int }}", context) == RenderStatus::kTypeMismatch);
+    // A leading `+` is not: `std::from_chars` accepts it for integers, and the
+    // subset has no literal that spells it.
+    assert(status_of("{{ \"+12\" | float }}", context) == RenderStatus::kTypeMismatch);
 }
 
 void test_ordering_and_equality_semantics() {
     const TemplateContext context = standard_context();
-    // An integer and a float are like operands: the widening is the one the
-    // numeric literals already allow.
-    assert(render("{{ 2 == 2.0 }}", context) == "true");
-    assert(render("{{ 1 < 2.0 }}", context) == "true");
+    // An integer and a float are not like operands: `supported.expressions.
+    // comparison` in schema/templates/jinja-subset.yaml compares like operands
+    // only, so `2 == 2.0` is a render error rather than a coercion. Asserting the
+    // refusal rather than the answer is what keeps a widening reintroduction from
+    // passing here on a template that happens to agree.
+    assert(status_of("{{ 2 == 2.0 }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ 2 != 2.0 }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ 1 < 2.0 }}", context) == RenderStatus::kTypeMismatch);
+    // Two integers of the same kind compare exactly, including the ones past a
+    // double's 53-bit mantissa, where widening would make two distinct integers
+    // equal.
+    assert(render("{{ 2 == 2 }}", context) == "true");
+    assert(render("{{ 9007199254740993 == 9007199254740992 }}", context) == "false");
+    assert(render("{{ 9007199254740993 > 9007199254740992 }}", context) == "true");
+    // The same refusal reaches membership, where the operands are a list element and
+    // a value rather than two literals. Membership settles equality itself, and the
+    // subset has no rule for equality across kinds, so `1 in [1.0]` is refused
+    // rather than answered from a widening that `==` does not have.
+    assert(status_of("{{ 1 in [1.0] }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ 1.0 in [1] }}", context) == RenderStatus::kTypeMismatch);
     // Strings order by bytes.
     assert(render("{{ bos_token < eos_token }}", context) == "false");
     assert(render("{{ bos_token > eos_token }}", context) == "true");
@@ -381,6 +465,41 @@ void test_ordering_and_equality_semantics() {
     assert(render("{{ \"z\" in bos_token }}", context) == "false");
     assert(render("{{ \"s\" not in tools }}", context) == "true");
     assert(render("{{ 1 in [1, 2] }}", context) == "true");
+    // Membership settles equality the same way `==` does, so it keeps the integer
+    // exactness too: a widened compare would find either of these two integers in a
+    // list holding the other.
+    assert(render("{{ 9007199254740993 in [9007199254740992] }}", context) == "false");
+    assert(render("{{ 9007199254740993 in [9007199254740993] }}", context) == "true");
+}
+
+// --- accepted: strings are sequences of code points ---------------------------
+
+void test_string_filters_count_code_points() {
+    const TemplateContext standard = standard_context();
+    const TemplateContext wide = wide_context();
+    // The assistant's content is eight bytes of UTF-8 holding four code points:
+    // U+00E9 twice, then U+65E5 twice. The count is the code points, which is what
+    // makes this a test and not an ASCII restatement.
+    assert(render("{{ messages[1].content | length }}", wide) == "4");
+    // Two ASCII characters give the count a second reading that no byte counting can
+    // fake in the same direction.
+    assert(render("{{ messages[1].content | length }}", standard) == "5");
+    // `first` and `last` yield one code point, not one byte. A renderer that sliced
+    // a byte here would emit a broken sequence rather than a wrong-looking string:
+    // the second byte of the leading U+00E9, and the third byte of the trailing
+    // U+65E5, are both continuation bytes with no meaning of their own.
+    assert(render("{{ messages[1].content | first }}", wide) == "\xc3\xa9");
+    assert(render("{{ messages[1].content | last }}", wide) == "\xe6\x97\xa5");
+    assert(render("{{ bos_token | first }}", standard) == "<");
+    assert(render("{{ bos_token | last }}", standard) == ">");
+    // `join` over a list of multi-byte strings is unaffected: it joins whole values.
+    assert(render("{{ tools | join(\",\") }}", wide) == "\xc3\xa9,\xe6\x97\xa5");
+    // `{% for %}` binds one code point per pass, so four passes over that content are
+    // four iterations rather than the eight its byte length would give. Written in
+    // escapes because the point is the exact bytes, and an editor that normalises the
+    // encoding would otherwise change what this asserts.
+    assert(render("{% for c in messages[1].content %}[{{ c }}]{% endfor %}", wide) ==
+           "[\xc3\xa9][\xc3\xa9][\xe6\x97\xa5][\xe6\x97\xa5]");
 }
 
 // --- ceilings -----------------------------------------------------------------
@@ -405,6 +524,46 @@ void test_output_ceiling_fires() {
     assert(render("", context, none).empty());
     // A default-constructed `RenderLimits` is the spec's provisional ceiling.
     assert(RenderLimits{}.max_output_bytes == kTemplateMaxOutputBytes);
+}
+
+// --- ceilings on values, not just on the document -----------------------------
+
+void test_expanding_operations_are_metered() {
+    const TemplateContext context = standard_context();
+    const TemplateContext wide = wide_context();
+    // Every assertion here is refused with the default ceiling, which is the
+    // ceiling a caller that never configures one gets.
+    //
+    // `replace` grows the subject by five bytes per hit. The result the filter
+    // builds is what would be metered: a renderer that only checked what `append_text`
+    // eventually copies allocates the whole expansion and refuses afterwards.
+    RenderLimits room;
+    room.max_output_bytes = 4;
+    assert(status_of("{{ bos_token | replace(\"<\", \"XXXXX\") }}", context, room) ==
+           RenderStatus::kOutputTooLarge);
+    // The same template fits when the room does, so the refusal above is the ceiling
+    // and not an operand problem.
+    RenderLimits enough;
+    enough.max_output_bytes = 12;
+    assert(render("{{ bos_token | replace(\"<\", \"XXXXX\") }}", context, enough) == "XXXXXs>");
+    // `tojson` escapes each non-ASCII code point into six bytes, so a subject that
+    // fits the ceiling can serialise to several times its own size. Eight bytes of
+    // content become twenty-six: four escapes plus the two quotes.
+    RenderLimits narrow;
+    narrow.max_output_bytes = 8;
+    assert(status_of("{{ messages[1].content | tojson }}", wide, narrow) ==
+           RenderStatus::kOutputTooLarge);
+    // Exactly twenty-six bytes fits, on the same reading `append_text` gives the
+    // document ceiling.
+    RenderLimits wider;
+    wider.max_output_bytes = 26;
+    assert(render("{{ messages[1].content | tojson }}", wide, wider) ==
+           "\"\\u00e9\\u00e9\\u65e5\\u65e5\"");
+    // `+` builds a value larger than either operand, so it is metered too.
+    RenderLimits tight;
+    tight.max_output_bytes = 4;
+    assert(status_of("{{ bos_token + eos_token }}", context, tight) ==
+           RenderStatus::kOutputTooLarge);
 }
 
 void test_failure_leaves_the_callers_buffer_alone() {
@@ -440,6 +599,17 @@ void test_failure_leaves_the_callers_buffer_alone() {
     assert(out == "12345<s>");
     assert(render_chat_template(parse_into("{{ bos_token }}"), context, tight, out) ==
            RenderStatus::kOutputTooLarge);
+    assert(out == "12345<s>");
+
+    // The refusal is about the buffer, not about what this render would add. `tight`
+    // sits exactly on the ceiling of the 8-byte buffer above, which admits an empty
+    // render; one byte below it does not, and then even a template that emits nothing
+    // is refused, because the ceiling describes the document that reaches the model
+    // rather than the contribution of one render.
+    RenderLimits past;
+    past.max_output_bytes = 7;
+    assert(render_chat_template(parse_into("{% if add_generation_prompt %}{% endif %}"), context,
+                                past, out) == RenderStatus::kOutputTooLarge);
     assert(out == "12345<s>");
 }
 
@@ -574,18 +744,18 @@ int main() {
     test_every_filter();
     test_tojson_is_byte_exact();
     test_string_escapes_are_decoded();
+    test_string_filters_count_code_points();
     test_boolean_operators_short_circuit();
     test_ordering_and_equality_semantics();
-
     test_context_is_closed();
     test_not_iterable();
     test_shadowing_a_context_name_is_refused();
     test_malformed_operand_combinations();
-
+    test_decimal_syntax_is_the_subsets();
     test_output_ceiling_fires();
+    test_expanding_operations_are_metered();
     test_failure_leaves_the_callers_buffer_alone();
     test_hand_built_ast_is_bounded();
-
     test_status_surface_is_total();
     test_realistic_chat_template();
 

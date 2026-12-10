@@ -18,8 +18,10 @@
 //     expression recursion carries its own depth counter, so a hand-built AST
 //     that never went through the parser cannot walk evaluation off the stack.
 //   * Every output path is bounded. `RenderLimits::max_output_bytes` is checked
-//     before any bytes are appended, and no allocation scales with the rendered
-//     length except the emitted document itself.
+//     before any bytes are appended, and every operation that builds a value
+//     larger than its operands — `replace`, `join`, `tojson`, `+` — is metered
+//     against the room left under the ceiling before it copies, so a refusal costs
+//     one comparison rather than an allocation.
 //
 // Scope: rendering only. This module does not decide whether a name, filter or
 // statement is in the subset; it only reports what it cannot render.
