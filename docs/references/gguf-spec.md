@@ -100,10 +100,12 @@ rejected only once the table says so. The table, not the code, is the gate.
 ## Observed metadata key facts (PR-024a observation record)
 
 This section is a separate observation added for PR-024a (RT-ADM-002, design
-§3.2). It records what the reference says about the metadata key-value namespace
+§3.2) and extended by the subsection below for PR-025b (REF-008, design §7.3).
+It records what the reference says about the metadata key-value namespace
 at the same pinned revision, so the key names and the value shapes that
-`engine/core/src/gguf_metadata.cpp` accepts are traceable to a document rather
-than invented in code. It is okaki's own derived record. The key names themselves
+`engine/core/src/gguf_metadata.cpp` and `engine/core/src/tokenizer.cpp` accept are
+traceable to a document rather than invented in code. It is okaki's own derived
+record. The key names themselves
 are the format's wire identifiers and cannot be paraphrased, so they are recorded
 as-is; every statement around them is okaki's.
 
@@ -124,6 +126,7 @@ identifiers_copied_reason: >-
 document_text_copied: false
 related_decisions:
   - PR-024a engine-side metadata extraction
+  - PR-025b tokenizer vocabulary load
 reviewer: PSE (M3 review)
 ```
 
@@ -180,9 +183,51 @@ oversight:
 | `general.alignment` | uint32 | the reader already fixes its own alignment and verifies the file against it |
 | `general.name`, `.author`, `.version`, `.organization`, `.license`, `.uuid`, `.tags` | string or array[string] | provenance, not an admission input |
 | `<architecture>.context_length`, `.embedding_length`, `.block_count`, `.attention.head_count`, `.rope.freq_base`, … | integers | admission planning reads them, but the key prefix is the architecture name, so accepting them needs the architecture-prefixed namespace the planner will own |
-| `tokenizer.ggml.scores`, `.token_type`, `.added_tokens` | arrays | tokenizer-load inputs (PR-025b), not summary fields |
-| `tokenizer.ggml.unknown_token_id`, `.separator_token_id`, `.padding_token_id` | uint32 | not needed by the summary |
 | `tokenizer.huggingface.json`, `tokenizer.rwkv.world` | string | carried by other tokenizer families |
+
+The remaining `tokenizer.ggml.*` keys were left here for PR-025b to pick up, and
+are recorded in the subsection below rather than deleted, so the hand-over stays
+traceable.
+
+### Keys PR-025b extracts (tokenizer vocabulary)
+
+`engine/core/src/tokenizer.cpp` loads the vocabulary from the same metadata block.
+The summary still does not carry these keys, which is why they are absent from the
+two tables above: `GgufModelSummary` is a planning input, this is the tokenizer's.
+
+| Key | Reference type | Reported as |
+|---|---|---|
+| `tokenizer.ggml.tokens` | array[string] | the vocabulary itself, borrowed from the file, never copied |
+| `tokenizer.ggml.scores` | array[float32] or array[float64] | the scores, only when their length equals the vocabulary's |
+| `tokenizer.ggml.token_type` | array[int32] | the types, only when their length equals the vocabulary's and every value is one the reference enumerates |
+| `tokenizer.ggml.merges` | array[string] | accepted only when empty (see below) |
+| `tokenizer.ggml.added_tokens` | array[string] | accepted only when empty (see below) |
+| `tokenizer.ggml.unknown_token_id`, `.separator_token_id`, `.padding_token_id` | uint32 | the raw integer; `.bos_token_id` and `.eos_token_id` are range-checked here but reported by the summary, which owns them |
+
+A vocabulary that is absent, or present but empty, is refused rather than defaulted:
+there is nothing to encode with, and inventing one would be the silent degradation
+the loader exists to prevent.
+
+**Why `merges` and `added_tokens` are refused on their entries.** The reference
+defines an empty `merges` as the *atomic* vocabulary and a non-empty one as a
+pair-merge vocabulary that reproduces `tokens` by repeatedly merging a base
+alphabet. okaki can reproduce only the first exactly, so a non-empty `merges` is
+refused with `OKK-TKN-MERGE-DEPENDENT` instead of being truncated — truncation
+would load a vocabulary the file does not describe. An *empty* `merges` is
+accepted, because it carries no capability the atomic loader lacks; the gate is on
+what the array says, not on the key being present. `added_tokens` is the
+reference's mechanism for tokens outside `tokens`, which the loader cannot express
+at all, so it is refused for the same reason and under `OKK-TKN-UNSUPPORTED`: that
+is a capability gap in okaki, not a bad file.
+
+**What the reference's own wording decides.** It documents the score array as
+float32 or float64, so both declared widths are accepted and the value is never
+interpreted here — a score is only ever read by the sampler. And it enumerates the
+token types it knows as a closed set, so a value outside that set is refused. That
+is the opposite of the allowlist stance taken above for the family and the file
+type, and the difference is not inconsistency: the type set changes what a token
+*means* to the encoder, while a new family name or file-type code only adds a
+writer okaki could still serve.
 
 **What is deliberately not pinned.** Neither the accepted value of
 `tokenizer.ggml.model` nor the set of accepted `general.file_type` codes is
