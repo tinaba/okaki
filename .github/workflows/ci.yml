@@ -277,6 +277,11 @@ jobs:
             # Fallback for runner-image drift: the preset wires sccache as
             # the compiler launcher, so it must exist before configure.
             choco install sccache -y --no-progress
+            if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) {
+              # Last resort: configure with no launcher. A missing cache is a
+              # slower build, never a broken one.
+              "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=NONE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
           }
           cmake --preset ci-windows
       - name: Build
@@ -352,7 +357,19 @@ jobs:
           git -C "$HOME/vcpkg" fetch --depth 1 origin "$VCPKG_BASELINE"
           git -C "$HOME/vcpkg" checkout --force FETCH_HEAD
           "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
-          command -v sccache >/dev/null 2>&1 || { echo "sccache missing from the runner image; installing" >&2; sudo apt-get update && sudo apt-get install -y sccache; }
+          # sccache is a compile-object cache, never a correctness input, so a
+          # runner image that no longer ships it must not fail the job: fall back
+          # to a plain compile. `ubuntu-latest` dropped sccache from its apt feed
+          # (run 48458715268), which is what this ladder exists for. Pinned
+          # upstream release first, then the empty-launcher escape below.
+          if ! command -v sccache >/dev/null 2>&1; then
+            echo "sccache missing from the runner image; installing the pinned release binary" >&2
+            bash .github/scripts/install-sccache.sh || true
+          fi
+          if ! command -v sccache >/dev/null 2>&1; then
+            echo "sccache unavailable after the pinned release; configuring without a compiler launcher" >&2
+            echo "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=NONE" >> "$GITHUB_ENV"
+          fi
           echo "VCPKG_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
           echo "VCPKG_INSTALLED_DIR=$HOME/vcpkg/installed" >> "$GITHUB_ENV"
       - name: Configure and test
@@ -418,9 +435,20 @@ jobs:
       - name: Install clang-tidy
         # sccache: the preset inherits the ci-base compiler launcher, and it
         # must exist even here, where only the proto stubs are built through it.
+        # The apt ladder mirrors engine-linux's: clang-tidy and clang are real
+        # requirements, sccache is not, so its absence degrades to a plain
+        # compile instead of failing the gate.
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-tidy clang sccache
+          sudo apt-get install -y clang-tidy clang
+          if ! command -v sccache >/dev/null 2>&1; then
+            echo "sccache missing from the runner image; installing the pinned release binary" >&2
+            bash .github/scripts/install-sccache.sh || true
+          fi
+          if ! command -v sccache >/dev/null 2>&1; then
+            echo "sccache unavailable after the pinned release; configuring without a compiler launcher" >&2
+            echo "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=NONE" >> "$GITHUB_ENV"
+          fi
       - name: Generate compile_commands.json
         # clang-tidy needs compile_commands.json and the generated headers,
         # not a compiled engine. The ci-linux-tidy preset
