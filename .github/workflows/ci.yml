@@ -280,7 +280,7 @@ jobs:
             if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) {
               # Last resort: configure with no launcher. A missing cache is a
               # slower build, never a broken one.
-              "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=NONE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             }
           }
           cmake --preset ci-windows
@@ -312,36 +312,6 @@ jobs:
       SCCACHE_DIR: /home/runner/.cache/sccache
       SCCACHE_CACHE_SIZE: 1G
     steps:
-      - name: Define sccache release installer
-        # Shared by both Linux jobs. mozilla/sccache tags its releases v0.x, so
-        # the pin has to name a tag that exists; the published .sha256 is
-        # verified before the binary is installed, and every failure leaves
-        # sccache absent so the caller can fall back to a plain compile.
-        run: |
-          cat >> "$RUNNER_TEMP/install-sccache.sh" <<'INSTALL'
-          #!/usr/bin/env bash
-          set -uo pipefail
-          version=0.21.0
-          triple=x86_64-unknown-linux-musl
-          base="https://github.com/mozilla/sccache/releases/download/v${version}"
-          archive="sccache-v${version}-${triple}.tar.gz"
-          dir="$RUNNER_TEMP/sccache-install"
-          rm -rf "$dir"
-          mkdir -p "$dir"
-          curl -sSL --retry 3 -o "$dir/$archive" "$base/$archive" || exit 1
-          curl -sSL --retry 3 -o "$dir/$archive.sha256" "$base/$archive.sha256" || exit 1
-          expected="$(cut -d' ' -f1 "$dir/$archive.sha256")"
-          actual="$(sha256sum "$dir/$archive" | cut -d' ' -f1)"
-          [ -n "$expected" ] && [ "$expected" = "$actual" ] || exit 1
-          tar -xzf "$dir/$archive" -C "$dir" || exit 1
-          install -m 0755 "$dir/sccache-v${version}-${triple}/sccache" /usr/local/bin/sccache || exit 1
-          rm -rf "$dir"
-          INSTALL
-          chmod +x "$RUNNER_TEMP/install-sccache.sh"
-          # Exported as a NAME=value pair: writing a bare path is not a valid
-          # `GITHUB_ENV` file command (run 48467928072), and the jobs below
-          # invoke it through this variable rather than re-deriving the path.
-          echo "OKAKI_SCCACHE_INSTALLER=$RUNNER_TEMP/install-sccache.sh" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - name: Compute vcpkg ABI fingerprint
         # Same toolchain fingerprint as the Windows engine job (#150 review):
@@ -391,14 +361,14 @@ jobs:
           # runner image that no longer ships it must not fail the job: fall back
           # to a plain compile. `ubuntu-latest` dropped sccache from its apt feed
           # (run 48458715268), which is what this ladder exists for. Pinned
-          # upstream release first, then the preset's empty-launcher escape.
+          # upstream release first, then the empty-launcher escape below.
           if ! command -v sccache >/dev/null 2>&1; then
             echo "sccache missing from the runner image; installing the pinned release binary" >&2
-            "$OKAKI_SCCACHE_INSTALLER" || true
+            bash .github/scripts/install-sccache.sh || true
           fi
           if ! command -v sccache >/dev/null 2>&1; then
             echo "sccache unavailable after the pinned release; configuring without a compiler launcher" >&2
-            echo "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=" >> "$GITHUB_ENV"
+            echo "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=NONE" >> "$GITHUB_ENV"
           fi
           echo "VCPKG_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
           echo "VCPKG_INSTALLED_DIR=$HOME/vcpkg/installed" >> "$GITHUB_ENV"
@@ -473,11 +443,11 @@ jobs:
           sudo apt-get install -y clang-tidy clang
           if ! command -v sccache >/dev/null 2>&1; then
             echo "sccache missing from the runner image; installing the pinned release binary" >&2
-            "$OKAKI_SCCACHE_INSTALLER" || true
+            bash .github/scripts/install-sccache.sh || true
           fi
           if ! command -v sccache >/dev/null 2>&1; then
             echo "sccache unavailable after the pinned release; configuring without a compiler launcher" >&2
-            echo "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=" >> "$GITHUB_ENV"
+            echo "OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=NONE" >> "$GITHUB_ENV"
           fi
       - name: Generate compile_commands.json
         # clang-tidy needs compile_commands.json and the generated headers,

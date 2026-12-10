@@ -5,7 +5,7 @@
     {
       "name": "ci-base",
       "hidden": true,
-      "description": "Shared CI engine configuration (issue #152): Ninja + vcpkg manifest mode + sccache compile cache + unity batches. Requires VCPKG_TOOLCHAIN_FILE and VCPKG_INSTALLED_DIR in the environment; the CI jobs export them after installing the pinned vcpkg. Configure presets cannot override the source directory, so this file lives next to engine/CMakeLists.txt: run cmake --preset <name> from the engine directory.",
+      "description": "Shared CI engine configuration (issue #152): Ninja + vcpkg manifest mode + sccache compile cache + unity batches. Requires VCPKG_TOOLCHAIN_FILE and VCPKG_INSTALLED_DIR in the environment; the CI jobs export them after installing the pinned vcpkg. CMAKE_CXX_COMPILER_LAUNCHER defaults to sccache; a job that could not obtain it exports OKAKI_CMAKE_CXX_COMPILER_LAUNCHER=NONE, which selects a launcher CMake never invokes. Configure presets cannot override the source directory, so this file lives next to engine/CMakeLists.txt: run cmake --preset <name> from the engine directory.",
       "generator": "Ninja",
       "binaryDir": "build",
       "cacheVariables": {
