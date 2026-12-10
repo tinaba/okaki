@@ -583,7 +583,7 @@ bool scan_decimal_spelling(std::string_view text, std::string_view& body) {
         ++i;
     }
     body = text.substr(i);
-    while (i < text.size() && (text[i] >= '0' && text[i] <= '9' || text[i] == '.')) {
+    while (i < text.size() && ((text[i] >= '0' && text[i] <= '9') || text[i] == '.')) {
         ++i;
     }
     // A bare sign or a bare point is not a decimal.
