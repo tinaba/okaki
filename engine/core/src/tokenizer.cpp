@@ -170,28 +170,37 @@ bool is_known_token_type(const GgufValue& value) noexcept {
 // the merge and added-token counts are *judged* here and never handed on: on
 // success they are always zero, so carrying them would only invite a caller to
 // branch on a number that cannot vary.
+//
+// Grouped by width, for the same reason `TokenizerVocabulary` is: pairing each
+// value with its own presence flag leaves a padding run after every pair, and
+// the engine's clang-tidy gate treats excess padding as an error.
 struct TokenizerLoad {
-    std::string_view tokenizer_model;
-    FieldPresence tokenizer_model_presence = FieldPresence::kAbsent;
-    std::span<const GgufValue> tokens;
-    FieldPresence tokens_presence = FieldPresence::kAbsent;
-    std::span<const GgufValue> scores;
-    FieldPresence scores_presence = FieldPresence::kAbsent;
-    std::span<const GgufValue> token_types;
-    FieldPresence token_types_presence = FieldPresence::kAbsent;
+    // --- 8-byte members ---
     std::uint64_t merge_count = 0;
-    FieldPresence merge_presence = FieldPresence::kAbsent;
     std::uint64_t added_token_count = 0;
-    FieldPresence added_token_presence = FieldPresence::kAbsent;
+    std::string_view tokenizer_model;
+    std::span<const GgufValue> tokens;
+    std::span<const GgufValue> scores;
+    std::span<const GgufValue> token_types;
+
+    // --- 4-byte members ---
     std::uint32_t bos_token_id = 0;
-    FieldPresence bos_token_id_presence = FieldPresence::kAbsent;
     std::uint32_t eos_token_id = 0;
-    FieldPresence eos_token_id_presence = FieldPresence::kAbsent;
     std::uint32_t unknown_token_id = 0;
-    FieldPresence unknown_token_id_presence = FieldPresence::kAbsent;
     std::uint32_t separator_token_id = 0;
-    FieldPresence separator_token_id_presence = FieldPresence::kAbsent;
     std::uint32_t padding_token_id = 0;
+
+    // --- 1-byte members ---
+    FieldPresence tokenizer_model_presence = FieldPresence::kAbsent;
+    FieldPresence tokens_presence = FieldPresence::kAbsent;
+    FieldPresence scores_presence = FieldPresence::kAbsent;
+    FieldPresence token_types_presence = FieldPresence::kAbsent;
+    FieldPresence merge_presence = FieldPresence::kAbsent;
+    FieldPresence added_token_presence = FieldPresence::kAbsent;
+    FieldPresence bos_token_id_presence = FieldPresence::kAbsent;
+    FieldPresence eos_token_id_presence = FieldPresence::kAbsent;
+    FieldPresence unknown_token_id_presence = FieldPresence::kAbsent;
+    FieldPresence separator_token_id_presence = FieldPresence::kAbsent;
     FieldPresence padding_token_id_presence = FieldPresence::kAbsent;
 };
 
