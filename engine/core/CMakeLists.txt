@@ -6,6 +6,7 @@ add_library(okaki_core STATIC
   src/gguf_metadata.cpp
   src/tokenizer.cpp
   src/chat_template_parse.cpp
+  src/chat_template_render.cpp
   src/sha256.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
@@ -44,6 +45,10 @@ add_test(NAME tokenizer_test COMMAND tokenizer_test)
 add_executable(chat_template_parse_test tests/chat_template_parse_test.cpp)
 target_link_libraries(chat_template_parse_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME chat_template_parse_test COMMAND chat_template_parse_test)
+
+add_executable(chat_template_render_test tests/chat_template_render_test.cpp)
+target_link_libraries(chat_template_render_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME chat_template_render_test COMMAND chat_template_render_test)
 
 add_executable(sha256_test tests/sha256_test.cpp)
 target_link_libraries(sha256_test PRIVATE okaki_core okaki_test_support)

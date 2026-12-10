@@ -20,7 +20,7 @@
 # from this file.
 schema_version: "0.1"
 subset_version: "1.0.0"
-status: specification        # specification | implemented (set when the renderer consumes this subset)
+status: implemented          # specification | implemented (set when the renderer consumes this subset)
 
 # Fail-closed policy. The validator rejects `lossy_approximation_allowed: true`
 # outright, so the specification can never be narrowed silently into an
