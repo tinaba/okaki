@@ -22,6 +22,7 @@ independent_specification_created: true
 related_decisions:
   - M3 model ingest (loader/tokenizer, independent implementation per REF-002/REF-003)
   - OD-8 tensor type-code acceptance (docs/design.md §16)
+  - OD-10 tokenizer merge-element encoding (docs/design.md §16)
 reviewer: PSE (M0 review)
 ```
 
@@ -243,3 +244,94 @@ rather than closed silently in code.
 upstream revision, never by test, because REF-002/REF-003 bar vendoring the
 upstream document to diff against it. A new required key, a changed type, or a
 retired member becomes an extraction change only once this record says so.
+
+## Observed tokenizer key facts (tokenizer-load observation record)
+
+This section is a separate observation added for the tokenizer-load task (M3,
+`tokenizer.ggml.*` consumption). It records what the reference says about the
+tokenizer key namespace at the same pinned revision, so a tokenizer loader is
+traceable to a document rather than invented in code. It is okaki's own derived
+record: the key names are the format's wire identifiers and are recorded as-is,
+while every statement around them is okaki's.
+
+```yaml
+observation_id: gguf-spec-tokenizer
+derived_from: gguf-spec
+canonical_url: https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+observed_revision: bb877c0 (same revision as the gguf-spec record above)
+observed_at: 2026-12-10
+observed_materials:
+  - https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+code_copied: false
+identifiers_copied: true
+identifiers_copied_reason: >-
+  A metadata key is a wire identifier the writer emits byte for byte; recording
+  a paraphrase of it would make the record unusable. No upstream prose is
+  reproduced.
+document_text_copied: false
+related_decisions:
+  - PR-025b tokenizer load (M3)
+  - OD-10 merge-pair encoding, unresolved (docs/design.md §16)
+  - gguf-spec-metadata-keys above, which already records the summary-side subset
+reviewer: PSE (M3 review)
+```
+
+**Three families, and the reference ranks them.** The reference splits tokenizer
+description into an embedded GGML vocabulary, a Hugging Face `tokenizer.json`
+carried verbatim, and executor-specific leftovers (RWKV World, plus the chat
+template). It states that the embedded vocabulary may be *less* accurate than the
+model's original tokenizer, that a more accurate supported tokenizer should be
+preferred when one exists, and that the embedded form "is not guaranteed to be
+standardized across models". That third statement is why nothing in this section
+is turned into an allowlist: the reference itself disclaims stability.
+
+**GGML vocabulary keys.** "Parity" marks the invariants the reference states
+explicitly; everything else is left to the writer.
+
+| Key | Reference type | Parity | What the reference adds |
+|---|---|---|---|
+| `tokenizer.ggml.model` | string | — | names the sub-tokenizer; see the four known values below |
+| `tokenizer.ggml.tokens` | array[string] | — | the vocabulary, indexed by the token ID the model uses |
+| `tokenizer.ggml.scores` | array[float32] | same length and index as `tokens` | per-token score or probability; absent means every token is equally likely |
+| `tokenizer.ggml.token_type` | array[int32] | same length and index as `tokens` | a per-token class; see the enumeration below |
+| `tokenizer.ggml.merges` | array[string] | — | the merge table; absent means the tokens are atomic, i.e. no merges apply |
+| `tokenizer.ggml.added_tokens` | array[string] | **none stated** | tokens added after training |
+
+The known `tokenizer.ggml.model` values at this revision are `llama` and
+`replit` (both SentencePiece), `gpt2` (GPT-2 / GPT-NeoX style BPE) and `rwkv`.
+The known `tokenizer.ggml.token_type` values are 1 normal, 2 unknown, 3 control,
+4 user-defined, 5 unused and 6 byte. Both lists are recorded as observations, not
+as accepted sets, for the reason the reference gives for the whole section: it
+describes what exists today.
+
+**The five special-token IDs.** `tokenizer.ggml.bos_token_id`, `.eos_token_id`,
+`.unknown_token_id`, `.separator_token_id` and `.padding_token_id` are all
+`uint32`, one per role (beginning of sequence, end of sequence, unknown,
+separator, padding). None is marked required, and the reference states no
+relationship between them, so a file may declare any subset.
+
+**What the reference does not define: the merge element.** This is the gap that
+blocks a BPE loader, and it is recorded here rather than filled in by inference.
+The reference says only that `tokenizer.ggml.merges` holds the merges and that
+when it is absent the tokens are atomic. It does not say how one element encodes
+a merge: no separator, no ordering rule for the pair, no statement of whether the
+element is a pair of vocabulary indices, a pair of strings, a hex or base-64
+blob, or whether the table is ordered by merge precedence. Every one of those is
+needed to apply a merge, and none is answerable from this document. Guessing any
+of them would produce a tokenizer that silently mis-tokenizes, which is the
+failure mode REF-002/REF-003 and the no-guessing rule exist to prevent. The gap
+is raised as an open decision rather than resolved in code.
+
+**What is deliberately not pinned.** No allowlist is recorded for
+`tokenizer.ggml.model`, for `tokenizer.ggml.token_type`, or for the special-token
+roles, and no element encoding is inferred for `tokenizer.ggml.merges`. The
+summary-side record above (`gguf-spec-metadata-keys`) already explains why an
+unlisted identifier is reported rather than refused; the same reasoning applies
+here with more force, because the reference disclaims standardization for this
+whole family.
+
+**Refresh rule.** As for the two records above: re-derived by review at a new
+upstream revision, never by test, because REF-002/REF-003 bar vendoring the
+upstream document to diff against it. A new key, a changed type, a new parity
+invariant, or a documented merge encoding becomes a loader change only once this
+record says so.
