@@ -609,8 +609,12 @@ bool scan_decimal_spelling(std::string_view text, std::string_view& body) {
 // prefix or a saturation that would compare equal to a real value.
 bool parse_integer_strict(std::string_view text, std::int64_t& out) noexcept {
     std::int64_t value = 0;
-    const char* last = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), last, value);
+    // Both arguments come from one named buffer: `bugprone-suspicious-
+    // stringview-data-usage` cannot prove that a second `.data()` call names
+    // the same buffer as the end pointer.
+    const char* first = text.data();
+    const char* last = first + text.size();
+    const auto result = std::from_chars(first, last, value);
     if (result.ec != std::errc{} || result.ptr != last) {
         return false;
     }
@@ -655,8 +659,10 @@ bool parse_double_strict(std::string_view text, double& out) noexcept {
     if (number.back() == '.') {
         number.remove_suffix(1);
     }
-    const char* last = number.data() + number.size();
-    const auto result = std::from_chars(number.data(), last, out);
+    // As above, one named buffer feeds both arguments.
+    const char* first = number.data();
+    const char* last = first + number.size();
+    const auto result = std::from_chars(first, last, out);
     if (result.ec != std::errc{} || result.ptr != last) {
         return false;
     }
