@@ -23,6 +23,9 @@ pub const OKK_SEC_0103: &str = "OKK-SEC-0103";
 pub const OKK_TPL_UNSUPPORTED: &str = "OKK-TPL-UNSUPPORTED";
 pub const OKK_TPL_LIMIT: &str = "OKK-TPL-LIMIT";
 pub const OKK_TPL_MALFORMED: &str = "OKK-TPL-MALFORMED";
+pub const OKK_TKN_MERGE_DEPENDENT: &str = "OKK-TKN-MERGE-DEPENDENT";
+pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
+pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -44,6 +47,9 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TPL_UNSUPPORTED,
     OKK_TPL_LIMIT,
     OKK_TPL_MALFORMED,
+    OKK_TKN_MERGE_DEPENDENT,
+    OKK_TKN_UNSUPPORTED,
+    OKK_TKN_MALFORMED,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -227,5 +233,35 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0018",
         http: 422,
         runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-TKN-MERGE-DEPENDENT",
+        severity: "error",
+        component: "TKN",
+        explanation: "The model's vocabulary depends on `tokenizer.ggml.merges`, and okaki has no merge application to run.",
+        remediation: "Load a model whose embedded vocabulary is atomic, or wait for merge support; okaki never tokenizes with an approximated merge order.",
+        kb: "OKK-KB-0019",
+        http: 422,
+        runbook: "docs/runbooks/tokenizer-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-TKN-UNSUPPORTED",
+        severity: "error",
+        component: "TKN",
+        explanation: "The model declares tokenizer metadata okaki does not implement, such as added tokens that are not part of the embedded vocabulary.",
+        remediation: "Load a model whose tokenizer is fully described by its embedded vocabulary, or pick a model okaki's certified list covers.",
+        kb: "OKK-KB-0020",
+        http: 422,
+        runbook: "docs/runbooks/tokenizer-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-TKN-MALFORMED",
+        severity: "error",
+        component: "TKN",
+        explanation: "The model's tokenizer metadata is missing or internally inconsistent (no vocabulary, scores or token types that do not line up with it, a token type outside the format's set, or a special token id past the end of the vocabulary).",
+        remediation: "Discard the file and re-acquire it from the publisher; tokenizer metadata that does not line up is never repaired or guessed in place.",
+        kb: "OKK-KB-0021",
+        http: 422,
+        runbook: "docs/runbooks/tokenizer-rejected.md",
     },
 ];
