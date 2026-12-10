@@ -36,9 +36,11 @@ pattern_for() {
   case "$1" in
     rust)    printf '%s\n' '^Cargo\.(toml|lock)$|^apps/|^crates/|^rust-(toolchain|fmt)\.toml$|^clippy\.toml$|^proto/' ;;
     deny)    printf '%s\n' '^Cargo\.(toml|lock)$|^deny\.toml$' ;;
-    # The sccache installer is consumed by both Linux engine gates, so a
-    # pin-only bump must run them rather than skip untested.
-    engine)  printf '%s\n' '^engine/|^proto/|^\.github/(vcpkg-triplets|scripts/install-sccache\.sh)$' ;;
+    # Triplet files and the sccache installer are build inputs the engine
+    # jobs consume, so a change confined to either must run them rather than
+    # skip untested. Only those two exact paths are anchored; the directory
+    # alternatives stay prefix matches so every file under them is covered.
+    engine)  printf '%s\n' '^engine/|^proto/|^\.github/vcpkg-triplets/|^\.github/scripts/install-sccache\.sh$' ;;
     codegen) printf '%s\n' '^proto/|^schema/|^docs/errors\.md$|^docs/runbooks/|^crates/errors/src/codes\.rs$|^engine/core/include/okaki/error_codes\.h$|^scripts/(gen_errors\.py|proto_inventory\.sh|check_runbooks\.py|validate_matrix\.py)$' ;;
     conformance) printf '%s\n' '^tests/conformance/|^schema/|^docs/references/' ;;
     docs)    printf '%s\n' '^docs/requirements\.md$|^scripts/(validate_requirements\.py|pr_policy\.sh)$' ;;
