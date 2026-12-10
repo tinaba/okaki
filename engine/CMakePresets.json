@@ -14,7 +14,7 @@
         "VCPKG_INSTALLED_DIR": "$env{VCPKG_INSTALLED_DIR}",
         "OKAKI_BACKEND_CUDA": "ON",
         "OKAKI_UNITY_BUILD": "ON",
-        "CMAKE_CXX_COMPILER_LAUNCHER": "sccache"
+        "CMAKE_CXX_COMPILER_LAUNCHER": "$env{OKAKI_CMAKE_CXX_COMPILER_LAUNCHER:-sccache}"
       }
     },
     {
