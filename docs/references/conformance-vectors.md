@@ -127,7 +127,7 @@ the parse rows are not blocked and land with it.
 |---|---|---|
 | encode/decode round-trip over the vocabulary and merge tables | the `gguf-spec` tokenizer keys and okaki's BPE definition | `decode(encode(s)) == s` for every fixture string |
 | unknown, separator, padding, and added-token handling | the same keys, including `.added_tokens` | special tokens are handled as ids, never as vocabulary text |
-| pre-tokenizer subset boundaries | `schema/templates/jinja-subset.yaml`'s sibling tokenizer specification in design §7.3 | input outside the subset is refused rather than silently split |
+| pre-tokenizer subset boundaries | the bounded pre-tokenizer subset in design §7.3 (§16 OD-11) and its subset data file landing with the encode slices of #37 | a model whose `tokenizer.ggml.pre` is outside the subset is refused at registration with `OKK-TKN-UNSUPPORTED`, never split byte-level |
 
 **Blocker:** the vector generator needs the tokenizer's own tables. It generates them from the
 specification rather than importing one, so the suite is not blocked on an external corpus.
