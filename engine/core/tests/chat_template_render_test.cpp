@@ -646,6 +646,37 @@ void test_intermediate_values_are_not_metered_as_output() {
            RenderStatus::kOutputTooLarge);
 }
 
+void test_conditional_arm_is_metered_as_output() {
+    const TemplateContext context = standard_context();
+    // The selected arm of a conditional is the value `{{ ... }}` emits, so what
+    // it builds is metered against the room actually left — here one byte after
+    // the prefix — and refused before the four-byte copy is made.
+    RenderLimits one_left;
+    one_left.max_output_bytes = 7;
+    assert(status_of("prefix{{ (\"aa\" + \"bb\") if true else \"\" }}", context, one_left) ==
+           RenderStatus::kOutputTooLarge);
+    assert(status_of("prefix{{ ([\"aa\", \"bb\"] | join(\"-\")) if true else \"\" }}", context,
+                     one_left) == RenderStatus::kOutputTooLarge);
+    // The same arms fit when the room does.
+    RenderLimits fits;
+    fits.max_output_bytes = 10;
+    assert(render("prefix{{ (\"aa\" + \"bb\") if true else \"\" }}", context, fits) ==
+           "prefixaabb");
+    RenderLimits joined;
+    joined.max_output_bytes = 11;
+    assert(render("prefix{{ ([\"aa\", \"bb\"] | join(\"-\")) if true else \"\" }}", context,
+                  joined) == "prefixaa-bb");
+    // A condition never flows to output, so a reduced intermediate inside it is
+    // not metered: one byte of room is enough for the one byte the arm emits.
+    RenderLimits one;
+    one.max_output_bytes = 1;
+    assert(render("{{ \"y\" if ((\"aa\" + \"bb\") | length) == 4 else \"n\" }}", context, one) ==
+           "y");
+    // Nor does the arm's marking leak into an operand a later operation reduces:
+    // a conditional that is itself a filter subject stays an intermediate.
+    assert(render("{{ ((\"aa\" + \"bb\") if true else \"\") | length }}", context, one) == "4");
+}
+
 void test_failure_leaves_the_callers_buffer_alone() {
     // `unk_token` is the name this context deliberately does not carry, which is
     // what makes the first render fail.
@@ -836,6 +867,7 @@ int main() {
     test_output_ceiling_fires();
     test_expanding_operations_are_metered();
     test_intermediate_values_are_not_metered_as_output();
+    test_conditional_arm_is_metered_as_output();
     test_failure_leaves_the_callers_buffer_alone();
     test_hand_built_ast_is_bounded();
     test_status_surface_is_total();

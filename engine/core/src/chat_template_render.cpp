@@ -1076,8 +1076,12 @@ private:
     }
 
     // One expression node. `depth` bounds recursion for an AST the parser never
-    // saw, and every recursive call passes `depth + 1`.
-    Evaluated evaluate(std::uint32_t expression, std::uint32_t depth);
+    // saw, and every recursive call passes `depth + 1`. `to_output` marks an
+    // expression whose result flows directly into the document: the root of an
+    // `{{ ... }}` statement, or the selected arm of a conditional that does. A
+    // condition never carries it, and neither does an operand a later operation
+    // can reduce.
+    Evaluated evaluate(std::uint32_t expression, std::uint32_t depth, bool to_output = false);
 
     Evaluated evaluate_list(const TemplateExpr& node, std::uint32_t depth);
     Evaluated evaluate_dict(const TemplateExpr& node, std::uint32_t depth);
@@ -1085,9 +1089,9 @@ private:
     Evaluated evaluate_comparison(const TemplateExpr& node, std::uint32_t depth);
     Evaluated evaluate_membership(const TemplateExpr& node, std::uint32_t depth);
     Evaluated evaluate_boolean_op(const TemplateExpr& node, std::uint32_t depth);
-    Evaluated evaluate_concat(const TemplateExpr& node, std::uint32_t depth);
-    Evaluated evaluate_conditional(const TemplateExpr& node, std::uint32_t depth);
-    Evaluated evaluate_filter(const TemplateExpr& node, std::uint32_t depth);
+    Evaluated evaluate_concat(const TemplateExpr& node, std::uint32_t depth, bool to_output);
+    Evaluated evaluate_conditional(const TemplateExpr& node, std::uint32_t depth, bool to_output);
+    Evaluated evaluate_filter(const TemplateExpr& node, std::uint32_t depth, bool to_output);
 
     // A name resolves innermost-first. A loop variable never shadows a declared
     // context variable, because the renderer refuses to create one that would.
@@ -1115,11 +1119,6 @@ private:
     std::string& out_;
     std::vector<Frame> stack_;
     std::vector<LoopScope> scopes_;
-    // Whether the expression being evaluated at depth 0 is the root of an
-    // `{{ ... }}` statement, whose result is emitted as soon as it is built and is
-    // therefore metered against the room left in the document. Conditions and loop
-    // targets also evaluate at depth 0 but emit nothing.
-    bool emit_root_ = false;
 };
 
 RenderStatus Renderer::step() {
@@ -1139,9 +1138,7 @@ RenderStatus Renderer::step() {
         return status;
     }
     case TemplateStmtKind::kOutput: {
-        emit_root_ = true;
-        Evaluated produced = evaluate(statement.expression, 0);
-        emit_root_ = false;
+        Evaluated produced = evaluate(statement.expression, 0, /*to_output=*/true);
         if (produced.tag == Evaluated::Tag::kError) {
             return produced.status;
         }
@@ -1303,7 +1300,7 @@ Evaluated Renderer::lookup_name(std::string_view name) {
     return Evaluated::ok(*found);
 }
 
-Evaluated Renderer::evaluate(std::uint32_t expression, std::uint32_t depth) {
+Evaluated Renderer::evaluate(std::uint32_t expression, std::uint32_t depth, bool to_output) {
     if (depth > kMaxExpressionDepth) {
         return Evaluated::fail(RenderStatus::kTooDeep);
     }
@@ -1334,9 +1331,9 @@ Evaluated Renderer::evaluate(std::uint32_t expression, std::uint32_t depth) {
     case TemplateExprKind::kBooleanOp:
         return evaluate_boolean_op(node, depth);
     case TemplateExprKind::kConcat:
-        return evaluate_concat(node, depth);
+        return evaluate_concat(node, depth, to_output);
     case TemplateExprKind::kConditional:
-        return evaluate_conditional(node, depth);
+        return evaluate_conditional(node, depth, to_output);
     case TemplateExprKind::kNot: {
         Evaluated operand = evaluate(child_of(node, 0), depth + 1);
         if (operand.tag == Evaluated::Tag::kError) {
@@ -1349,7 +1346,7 @@ Evaluated Renderer::evaluate(std::uint32_t expression, std::uint32_t depth) {
         return Evaluated::ok(TemplateValue::boolean(!flag));
     }
     case TemplateExprKind::kFilter:
-        return evaluate_filter(node, depth);
+        return evaluate_filter(node, depth, to_output);
     }
     return Evaluated::fail(RenderStatus::kTypeMismatch);
 }
@@ -1537,7 +1534,8 @@ Evaluated Renderer::evaluate_boolean_op(const TemplateExpr& node, std::uint32_t 
                                                                              : (flag && other)));
 }
 
-Evaluated Renderer::evaluate_concat(const TemplateExpr& node, std::uint32_t depth) {
+Evaluated Renderer::evaluate_concat(const TemplateExpr& node, std::uint32_t depth,
+                                    bool to_output) {
     Evaluated left = evaluate(child_of(node, 0), depth + 1);
     if (left.tag == Evaluated::Tag::kError) {
         return left;
@@ -1549,8 +1547,9 @@ Evaluated Renderer::evaluate_concat(const TemplateExpr& node, std::uint32_t dept
     // `+` is the one operator that builds a value larger than either operand, so
     // it is metered before the copy is made: a template that concatenates its way
     // past a ceiling is refused for the size it asked for, not for the memory it
-    // spent asking. Which ceiling depends on where the result goes. A string built
-    // as the root of an `{{ ... }}` statement is emitted whole, so the room left
+    // spent asking. Which ceiling depends on where the result goes. A string that
+    // flows directly into the document — the root of an `{{ ... }}` statement, or
+    // a conditional arm selected for one — is emitted whole, so the room left
     // under `max_output_bytes` is its bound; anywhere else the result is an
     // intermediate that may be reduced before emission, so the construction
     // ceiling bounds it instead. A list is never emitted directly — `scalar_text`
@@ -1558,8 +1557,7 @@ Evaluated Renderer::evaluate_concat(const TemplateExpr& node, std::uint32_t dept
     // elements, the list's own unit.
     if (left.value.kind() == TemplateValue::Kind::kString &&
         right.value.kind() == TemplateValue::Kind::kString) {
-        const std::size_t ceiling =
-            depth == 0 && emit_root_ ? remaining_output() : construction_ceiling();
+        const std::size_t ceiling = to_output ? remaining_output() : construction_ceiling();
         if (left.value.text().size() + right.value.text().size() > ceiling) {
             return Evaluated::fail(RenderStatus::kOutputTooLarge);
         }
@@ -1579,7 +1577,8 @@ Evaluated Renderer::evaluate_concat(const TemplateExpr& node, std::uint32_t dept
     return Evaluated::fail(RenderStatus::kTypeMismatch);
 }
 
-Evaluated Renderer::evaluate_conditional(const TemplateExpr& node, std::uint32_t depth) {
+Evaluated Renderer::evaluate_conditional(const TemplateExpr& node, std::uint32_t depth,
+                                         bool to_output) {
     // The condition first, and then exactly one operand: the unselected one is
     // never evaluated, so a failing branch cannot fail the render.
     Evaluated condition = evaluate(child_of(node, 1), depth + 1);
@@ -1590,10 +1589,13 @@ Evaluated Renderer::evaluate_conditional(const TemplateExpr& node, std::uint32_t
     if (!require_boolean(condition.value, flag)) {
         return Evaluated::fail(RenderStatus::kTypeMismatch);
     }
-    return evaluate(child_of(node, flag ? 0 : 2), depth + 1);
+    // The selected arm's value is the conditional's value unchanged, so whether
+    // it flows to output is inherited. The condition above never emits.
+    return evaluate(child_of(node, flag ? 0 : 2), depth + 1, to_output);
 }
 
-Evaluated Renderer::evaluate_filter(const TemplateExpr& node, std::uint32_t depth) {
+Evaluated Renderer::evaluate_filter(const TemplateExpr& node, std::uint32_t depth,
+                                    bool to_output) {
     if (node.children_count == 0) {
         return Evaluated::fail(RenderStatus::kTypeMismatch);
     }
@@ -1610,12 +1612,11 @@ Evaluated Renderer::evaluate_filter(const TemplateExpr& node, std::uint32_t dept
         }
         arguments.push_back(std::move(argument.value));
     }
-    // A filter whose result is the root of an `{{ ... }}` statement builds what is
+    // A filter whose result flows directly into the document builds what is
     // emitted, so the room left under `max_output_bytes` bounds it; anywhere else
     // the result is an intermediate that may be reduced before emission, so the
     // construction ceiling bounds it instead.
-    const std::size_t ceiling =
-        depth == 0 && emit_root_ ? remaining_output() : construction_ceiling();
+    const std::size_t ceiling = to_output ? remaining_output() : construction_ceiling();
     return apply_filter(node.text, subject.value, arguments, ceiling);
 }
 
