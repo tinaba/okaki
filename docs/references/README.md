@@ -22,6 +22,7 @@ Rules enforced by these records:
 | [gguf-spec.md](gguf-spec.md) | standard | loader/tokenizer independent implementation |
 | [jinja-spec.md](jinja-spec.md) | standard | chat-template subset definition (design §7.3) |
 | [llama-cpp.md](llama-cpp.md) | candidate-open-source | concept study + conformance vectors only |
+| [conformance-vectors.md](conformance-vectors.md) | derived-record | conformance corpus sourcing, licence dispositions (A-5) |
 | [ggml.md](ggml.md) | candidate-open-source | concept study only, no linking |
 | [openai-api.md](openai-api.md) | standard | OpenAI compatibility profiles (design §5.1) |
 | [anthropic-api.md](anthropic-api.md) | standard | Anthropic compatibility profiles (design §5.1) |
