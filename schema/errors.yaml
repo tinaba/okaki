@@ -218,12 +218,12 @@ errors:
   - code: OKK-TKN-UNSUPPORTED
     severity: error
     component: TKN
-    explanation: "The model declares tokenizer metadata okaki does not implement, such as added tokens that are not part of the embedded vocabulary."
-    remediation: "Load a model whose tokenizer is fully described by its embedded vocabulary, or pick a model okaki's certified list covers."
+    explanation: "The model declares tokenizer metadata okaki does not implement — added tokens that are not part of the embedded vocabulary, or a `tokenizer.ggml.pre` pre-tokenizer outside the bounded subset documented in design §7.3."
+    remediation: "Load a model whose tokenizer is fully described by its embedded vocabulary and whose pre-tokenizer the documented subset covers, or pick a model okaki's certified list covers; okaki never falls back to a byte-level split."
     kb: OKK-KB-0020
     http: 422
     runbook: docs/runbooks/tokenizer-rejected.md
-    requirement: "RT-MOD-006/011 (design §7.3)"
+    requirement: "RT-MOD-006/011, OD-10, OD-11 (design §7.3)"
 
   - code: OKK-TKN-MALFORMED
     severity: error
