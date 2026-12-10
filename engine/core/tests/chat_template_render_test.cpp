@@ -425,6 +425,29 @@ void test_decimal_syntax_is_the_subsets() {
     // A leading `+` is not: `std::from_chars` accepts it for integers, and the
     // subset has no literal that spells it.
     assert(status_of("{{ \"+12\" | float }}", context) == RenderStatus::kTypeMismatch);
+    // The signed bounds parse exactly. The negative bound's magnitude is one past
+    // the positive bound's, so a parse that accumulated the magnitude before
+    // applying the sign would overflow on a value that fits.
+    assert(render("{{ \"9223372036854775807\" | int }}", context) == "9223372036854775807");
+    assert(render("{{ \"-9223372036854775808\" | int }}", context) == "-9223372036854775808");
+    // One past either bound is a range refusal, not a saturation that would
+    // compare equal to a real value.
+    assert(status_of("{{ \"9223372036854775808\" | int }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ \"-9223372036854775809\" | int }}", context) ==
+           RenderStatus::kTypeMismatch);
+    // No digits at all is not a number read as zero.
+    assert(status_of("{{ \"\" | int }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ \"-\" | int }}", context) == RenderStatus::kTypeMismatch);
+    // The filter and the literal grammar convert a decimal with the same one-shot
+    // parse, so a spelling that needs the full width of a double lands on the same
+    // value by both routes; converting the two sides by different routes would
+    // round them to two different doubles.
+    assert(render("{{ (\"1.0000000000000003\" | float) == 1.0000000000000003 }}", context) ==
+           "true");
+    // Extra digits round, exactly as the literal grammar's do; they do not make a
+    // valid spelling malformed.
+    assert(render("{{ \"1.00000000000000000\" | float }}", context) == "1");
+    assert(render("{{ \"1.\" | float }}", context) == "1");
 }
 
 void test_ordering_and_equality_semantics() {
@@ -470,6 +493,15 @@ void test_ordering_and_equality_semantics() {
     // list holding the other.
     assert(render("{{ 9007199254740993 in [9007199254740992] }}", context) == "false");
     assert(render("{{ 9007199254740993 in [9007199254740993] }}", context) == "true");
+    // A same-kind match answers membership wherever it sits in the list, so the
+    // scan is order-independent; only a miss over unlike kinds is refused, because
+    // only a miss leans on every element having been comparable.
+    assert(render("{{ 1 in [1, \"other\"] }}", context) == "true");
+    assert(render("{{ 1 in [\"other\", 1] }}", context) == "true");
+    assert(render("{{ 1 not in [1, \"other\"] }}", context) == "false");
+    assert(render("{{ 1 not in [\"other\", 1] }}", context) == "false");
+    assert(status_of("{{ 2 in [\"other\", 1] }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ 2 not in [\"other\", 1] }}", context) == RenderStatus::kTypeMismatch);
 }
 
 // --- accepted: strings are sequences of code points ---------------------------
@@ -500,6 +532,28 @@ void test_string_filters_count_code_points() {
     // encoding would otherwise change what this asserts.
     assert(render("{% for c in messages[1].content %}[{{ c }}]{% endfor %}", wide) ==
            "[\xc3\xa9][\xc3\xa9][\xe6\x97\xa5][\xe6\x97\xa5]");
+}
+
+void test_empty_and_invalid_text_diverge() {
+    const TemplateContext context = standard_context();
+    // An empty string is valid text holding zero code points, so `length` answers
+    // 0 and a loop over it runs zero passes. Neither is the refusal that invalid
+    // bytes get: zero code points and no code-point reading are different answers.
+    assert(render("{{ \"\" | length }}", context) == "0");
+    assert(render("X{% for c in \"\" %}x{% endfor %}Z", context) == "XZ");
+    // `first` and `last` still refuse an empty input, which has no first code
+    // point to yield.
+    assert(status_of("{{ \"\" | first }}", context) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ \"\" | last }}", context) == RenderStatus::kTypeMismatch);
+    // A declared value whose bytes are not UTF-8 has no code-point reading, so it
+    // is refused wherever code points are the unit, rather than read as zero of
+    // them. 0xFF is not a lead byte of any length.
+    TemplateContext broken;
+    broken.declare("bos_token", str("\xff"));
+    assert(status_of("{{ bos_token | length }}", broken) == RenderStatus::kTypeMismatch);
+    assert(status_of("{{ bos_token | first }}", broken) == RenderStatus::kTypeMismatch);
+    assert(status_of("{% for c in bos_token %}{{ c }}{% endfor %}", broken) ==
+           RenderStatus::kTypeMismatch);
 }
 
 // --- ceilings -----------------------------------------------------------------
@@ -563,6 +617,32 @@ void test_expanding_operations_are_metered() {
     RenderLimits tight;
     tight.max_output_bytes = 4;
     assert(status_of("{{ bos_token + eos_token }}", context, tight) ==
+           RenderStatus::kOutputTooLarge);
+}
+
+void test_intermediate_values_are_not_metered_as_output() {
+    const TemplateContext context = standard_context();
+    // `max_output_bytes` bounds the document that reaches the model, not the
+    // values an expression builds on the way there: this emits one byte, however
+    // little room its two-element list needed.
+    RenderLimits one;
+    one.max_output_bytes = 1;
+    assert(render("{{ ([\"a\"] + [\"b\"]) | length }}", context, one) == "2");
+    // A condition's intermediates are never emitted at all.
+    assert(render("{% if (\"aa\" + \"bb\") == \"aabb\" %}y{% endif %}", context, one) == "y");
+    // A composed expression that fits exactly after a prefix fits...
+    RenderLimits exact;
+    exact.max_output_bytes = 7;
+    assert(render("prefix{{ ([\"a\"] + [\"b\"]) | length }}", context, exact) == "prefix2");
+    // ...and one byte less refuses the emitted byte, not the intermediates.
+    RenderLimits short_one;
+    short_one.max_output_bytes = 6;
+    assert(status_of("prefix{{ ([\"a\"] + [\"b\"]) | length }}", context, short_one) ==
+           RenderStatus::kOutputTooLarge);
+    // What is built as the emitted result itself is still refused for the size it
+    // asked for, whether the concatenation or a filter builds it.
+    assert(status_of("{{ \"aa\" + \"bb\" }}", context, one) == RenderStatus::kOutputTooLarge);
+    assert(status_of("{{ [\"aa\", \"bb\"] | join(\"-\") }}", context, one) ==
            RenderStatus::kOutputTooLarge);
 }
 
@@ -745,6 +825,7 @@ int main() {
     test_tojson_is_byte_exact();
     test_string_escapes_are_decoded();
     test_string_filters_count_code_points();
+    test_empty_and_invalid_text_diverge();
     test_boolean_operators_short_circuit();
     test_ordering_and_equality_semantics();
     test_context_is_closed();
@@ -754,6 +835,7 @@ int main() {
     test_decimal_syntax_is_the_subsets();
     test_output_ceiling_fires();
     test_expanding_operations_are_metered();
+    test_intermediate_values_are_not_metered_as_output();
     test_failure_leaves_the_callers_buffer_alone();
     test_hand_built_ast_is_bounded();
     test_status_surface_is_total();
