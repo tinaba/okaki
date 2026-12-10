@@ -338,7 +338,10 @@ jobs:
           rm -rf "$dir"
           INSTALL
           chmod +x "$RUNNER_TEMP/install-sccache.sh"
-          echo "$RUNNER_TEMP/install-sccache.sh" >> "$GITHUB_ENV"
+          # Exported as a NAME=value pair: writing a bare path is not a valid
+          # `GITHUB_ENV` file command (run 48467928072), and the jobs below
+          # invoke it through this variable rather than re-deriving the path.
+          echo "OKAKI_SCCACHE_INSTALLER=$RUNNER_TEMP/install-sccache.sh" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - name: Compute vcpkg ABI fingerprint
         # Same toolchain fingerprint as the Windows engine job (#150 review):
