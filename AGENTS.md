@@ -35,7 +35,7 @@ Key invariants to respect when changing code:
 - `engine/` — C++20 runtime under its own CMake/vcpkg toolchain (see `engine/README.md`)
 - `proto/` — gRPC/protobuf definitions + generated descriptor inventory
 - `schema/` — compatibility matrix, capability, and error-code registry (`schema/errors.yaml`)
-- `docs/` — `requirements.md` (the single normative input), `design.md`, `development-plan.md`, runbooks, references
+- `docs/` — `requirements.md` (the single normative input), `design.md`, `development-plan.md`, runbooks, references, and `agent-guidelines/` (agent session governance, see below)
 - `scripts/` — governance/CI gate scripts (validation, codegen, runbook checks)
 - `tests/conformance/` — independent conformance vector suite (REF-008, A-5); format in
   `tests/conformance/README.md`, runner `tests/conformance/run_conformance.py`
@@ -74,6 +74,62 @@ documents (`docs/development-plan.md` §11 is the normative description of the s
 requirements change must include, in the same PR, the updated acceptance traces, affected tests,
 and a change-history entry (DOC-002, enforced in CI), with the affected requirement IDs in the
 PR title or body.
+
+## Agent session guidelines
+
+Session-level operational guidelines for agents working in this repository live in
+[`docs/agent-guidelines/`](docs/agent-guidelines/README.md) (v1.1 draft). They use a three-layer
+structure — keep instructions minimal and load the smallest relevant set:
+
+- **L1 — Core**: the rules below; always in effect for routine, reversible repository work.
+- **L2 — Task rules**: load only the file matching the activity
+  ([`session.md`](docs/agent-guidelines/session.md),
+  [`delegation.md`](docs/agent-guidelines/delegation.md),
+  [`model-selection.md`](docs/agent-guidelines/model-selection.md),
+  [`quality.md`](docs/agent-guidelines/quality.md),
+  [`approval.md`](docs/agent-guidelines/approval.md),
+  [`handoff.md`](docs/agent-guidelines/handoff.md)).
+- **L3 — Reference**: [`reference/policy.md`](docs/agent-guidelines/reference/policy.md),
+  acceptance tests, and templates; load only for audit, exception, policy interpretation, or
+  acceptance-test work — not as normal-task context.
+
+### Core rules (L1)
+
+1. Work only within the user's stated objective, repository scope, and acceptance criteria. Ask
+   only when a missing decision would materially change the result.
+2. Inspect before editing. Preserve unrelated work and never discard, overwrite, or rewrite
+   existing changes without explicit authorization.
+3. Make the smallest coherent change. Do not silently change requirements, public behavior,
+   interfaces, security posture, or data contracts.
+4. Use the repository's established tools and conventions. Keep generated files, dependencies,
+   and configuration changes intentional and reviewable.
+5. Validate the change with the narrowest relevant checks, then run broader checks when risk
+   warrants. Never hide, weaken, or misrepresent a failing check.
+6. Stop unproductive repetition. After two materially similar failed attempts, record the
+   evidence, change the approach, or escalate the blocker.
+7. Obtain human approval before an irreversible, externally visible, security-sensitive,
+   production, financial, legal/compliance, credential, permission, or destructive action.
+8. Record the result: files changed, checks run, failures or limitations, assumptions, approvals,
+   and remaining work.
+9. When delegating, give each worker a bounded scope, inputs, output contract, and non-overlapping
+   ownership. Integrate and verify delegated work before accepting it.
+10. A delegated agent should use the parent session's model or approved routing policy. Do not
+    make an unapproved model or routing change.
+
+### Load only when relevant (L2 triggers)
+
+| Trigger | Additional instructions |
+|---|---|
+| Starting, pausing, resuming, or recovering work | [`session.md`](docs/agent-guidelines/session.md) |
+| Subagents, parallel work, or worktrees | [`delegation.md`](docs/agent-guidelines/delegation.md) |
+| Model choice, inheritance, fallback, or routing | [`model-selection.md`](docs/agent-guidelines/model-selection.md) |
+| Tests, reviews, benchmarks, or release readiness | [`quality.md`](docs/agent-guidelines/quality.md) |
+| Approval, exception, elevated risk, or authority question | [`approval.md`](docs/agent-guidelines/approval.md) |
+| Handoff, archival, or continuation by another agent | [`handoff.md`](docs/agent-guidelines/handoff.md) |
+
+Before reporting completion, confirm that the requested outcome exists, relevant checks were run,
+no known failure is concealed, and the summary distinguishes completed work from unresolved
+limitations.
 
 ## Development guidelines
 
