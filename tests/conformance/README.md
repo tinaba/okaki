@@ -6,8 +6,10 @@ vectors (A-5). Design §14.2 names this the *conformance* layer: it sits above
 the unit tests, so a vector that fails says "the implementation disagrees with
 the specification", not "a function is broken".
 
-The harness landed as a skeleton in PR-025a. It validates, routes, and reports
-vectors; it does not implement GGUF, tokenizer, template, or API behaviour.
+The harness landed as a skeleton in PR-025a. It validates, routes, and reports vectors. The
+`gguf` and `template` suites execute against the real engine implementation through a
+test-only C++ runner (see below); `tokenizer`, `api`, and the harness self-test need nothing
+beyond the runner itself.
 
 ## Layout
 
@@ -29,9 +31,44 @@ python3 tests/conformance/run_conformance.py --root DIR   # validate another tre
 Exit code `0` means every vector ran and matched. Exit code `1` means a vector
 failed, a corpus was rejected, or a suite has no implementation. The CI job
 `Conformance vectors` runs this on every change under `tests/conformance/`,
-`schema/`, or `docs/references/`.
+`schema/`, `docs/references/`, or `engine/core/` (the runner compiles against the
+whole core, so a core change re-runs the corpus).
 
-Requires Python 3 and `pyyaml`, matching the `codegen-drift` CI job.
+Requires Python 3 and `pyyaml`, matching the `codegen-drift` CI job. The
+engine-backed suites additionally require the C++ conformance runner binary
+(built by the same job; see below).
+
+## Engine-backed suites: the C++ conformance runner
+
+The `gguf` and `template` suites run vectors against the real parser and renderer,
+not a reimplementation in the harness: `engine/core/tests/conformance_runner.cpp`
+builds as a test-only executable (`okaki_conformance_runner`) that links `okaki_core`
+and answers one vector per invocation. It is not part of `okaki-engine` and has no
+runtime role.
+
+The binary is found through `OKAKI_CONFORMANCE_RUNNER` when that variable is set
+(a set-but-missing path is an error, never a fallback), otherwise by probing the
+usual build directories under `--root`. Build it with:
+
+```bash
+cmake -S engine -B build && cmake --build build --target okaki_conformance_runner
+```
+
+A missing binary is a hard error, never a skip. The harness materialises each
+vector's `input` as the runner's files, compares the runner's status token and
+rendered bytes against `expect`, and fails closed on a runner error exit, a status
+mismatch, or an output mismatch.
+
+Vector input shapes:
+
+| Suite | `input` | `expect` |
+| ----- | ------- | -------- |
+| `gguf` | `bytes`: the whole GGUF file as a lowercase-free hex string | `ok`, `code` |
+| `template` (parse) | `template`: the template source | `ok`, `code` |
+| `template` (render) | `template` plus `context`: a JSON object declaring the context variables | `ok`, `code`, `output`: the exact rendered bytes as a string |
+
+A `template` vector that pins `output` without a `context` is refused at
+validation (`missing-input`): the pinned bytes could never have been rendered.
 
 ## Vector file format
 
@@ -70,6 +107,7 @@ Field rules the runner enforces:
 | `vectors[].expect` | present, with the fields the suite defines |
 | `vectors[].expect.ok` | boolean; required for every suite except `selftest` |
 | `vectors[].expect.code` | a code registered in `schema/errors.yaml`, required when `ok: false` |
+| `vectors[].expect.output` | string; `template` renders only, and pins the exact rendered bytes only with an `input.context` |
 
 Unknown fields are rejected at every level. A field the runner does not
 understand would otherwise be silently ignored, and a vector whose expectation
@@ -101,6 +139,8 @@ These exist so a broken corpus cannot present as a green build:
 - an empty `vectors` list.
 - a duplicate `id` anywhere in the corpus.
 - a negative vector whose `code` is not registered in `schema/errors.yaml`.
+- a `template` vector whose `expect.output` has no `input.context` to render with.
+- an engine-backed suite with no runner binary at hand — an error, never a skip.
 - a suite that is known but not implemented — an error, never a skip.
 
 `--self-test` adds seven cases a YAML fragment cannot express. Six must be
@@ -120,9 +160,9 @@ sixth case checks from the other side.
 | Suite | Status | Vectors check |
 | ----- | ------ | ------------- |
 | `selftest` | implemented (PR-025a) | the harness validator itself |
-| `gguf` | pending PR-023b-2 | GGUF header, metadata, and tensor-table decoding |
-| `tokenizer` | pending PR-025b | BPE / SentencePiece encode and decode round-trips |
-| `template` | pending PR-026b | the bounded Jinja-subset chat renderer |
+| `gguf` | runner-ready; corpus lands with PR-023b-2 | GGUF header, metadata, and tensor-table decoding |
+| `tokenizer` | pending PR-025b; merge-format vectors wait on OD-10 (#157) | BPE / SentencePiece encode and decode round-trips |
+| `template` | runner-ready; corpus lands with PR-026b | the bounded Jinja-subset chat renderer |
 | `api` | pending M7 | OpenAI- and Anthropic-compatible response conformance |
 
 A vector naming a suite that is not yet implemented fails the run and names the

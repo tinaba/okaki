@@ -8,11 +8,14 @@ loads the vector files under `vectors/`, proves each is well formed and
 licensed, and runs it against the suite it names. The vector file format is
 documented in `tests/conformance/README.md`.
 
-The harness is deliberately skeleton-only. It validates and routes vectors;
-it does not implement GGUF, tokenizer, template, or API behaviour. A vector
-naming a suite with no registered implementation is an error, never a skip:
-a vector that did not run but reports as passing is worse than no vector at
-all (fail closed, design §9).
+The `gguf` and `template` suites execute through the C++ conformance runner
+(`okaki_conformance_runner`, built from `engine/core/tests/conformance_runner.cpp`):
+the vectors are specified against the public format specifications, and the
+only implementation allowed to answer them is the engine's own, driven one
+input at a time over the file protocol the runner documents. The tokenizer and
+API suites still have no registered implementation; a vector naming a suite
+with none is an error, never a skip: a vector that did not run but reports as
+passing is worse than no vector at all (fail closed, design §9).
 
 Fail-closed rules:
 
@@ -26,6 +29,8 @@ Fail-closed rules:
   - a vector id repeated across the corpus is an error
   - a negative vector without a code registered in `schema/errors.yaml` is
     an error
+  - an engine-backed suite whose runner binary cannot be found or cannot run
+    an input is an error, never a skip
 
 Usage:
     python3 tests/conformance/run_conformance.py [--self-test] [--root DIR]
@@ -36,6 +41,7 @@ is unusable, or one of the rules above fired.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -66,7 +72,7 @@ SUITES = {
     "template": "chat-template subset vectors (PR-026b)",
     "api": "API profile conformance vectors (M7)",
 }
-IMPLEMENTED = {"selftest"}
+IMPLEMENTED = {"selftest", "gguf", "template"}
 
 # Kept in step with the dependency allowlist in deny.toml, which covers crates
 # rather than vectors: widening either is a policy decision that needs a
@@ -109,6 +115,7 @@ KNOWN_REASONS = frozenset({
     "missing-ok",
     "missing-error-code",
     "unregistered-code",
+    "bad-output",
 })
 
 TOP_LEVEL_FIELDS = ("schema_version", "suite", "provenance", "vectors")
@@ -121,6 +128,9 @@ PROVENANCE_REASON = {
 VECTOR_FIELDS = ("id", "description", "input", "expect")
 EXPECT_FIELDS = {
     "selftest": ("verdict", "reason"),
+    # `output` pins the rendered bytes of a `template` vector; only the
+    # engine-backed template suite may assert one.
+    "template": ("ok", "code", "output"),
     "default": ("ok", "code"),
 }
 VERDICTS = ("accept", "reject")
@@ -342,6 +352,19 @@ def check_vector(
             findings.append(Finding("missing-error-code", f"{vector_id}: a negative vector names no code"))
         elif not CODE_RE.match(code) or code not in codes:
             findings.append(Finding("unregistered-code", f"{vector_id}: '{code}' is not registered"))
+    if suite == "template":
+        # A pinned output is only meaningful for a rendered vector, and a
+        # rendered vector needs the context to render with; a positive vector
+        # without `output` merely asserts the template is accepted.
+        if "output" in expect:
+            if not isinstance(expect["output"], str):
+                findings.append(Finding("bad-output", f"{vector_id}: expect.output is not a string"))
+            vector_input = entry.get("input")
+            if not isinstance(vector_input, dict) or "context" not in vector_input:
+                findings.append(Finding(
+                    "missing-input",
+                    f"{vector_id}: expect.output needs a render, so input needs a context",
+                ))
     return findings
 
 
@@ -379,8 +402,132 @@ def check_document(document: Any, where: str, seen: dict[str, str], root: str) -
 # --- execution --------------------------------------------------------------
 
 
+# --- engine-backed suites ------------------------------------------------------
+
+# A vector whose input the runner binary answers. The suites share one binary
+# and one status-token protocol (see engine/core/tests/conformance_runner.cpp
+# and tests/conformance/README.md); the suite only decides how the vector's
+# `input` becomes command-line files and which subcommand runs.
+ENGINE_SUITES = ("gguf", "template")
+RUNNER_TIMEOUT_SECONDS = 60
+
+
+def locate_runner(root: str) -> str | None:
+    """The C++ conformance runner, or None when nothing usable is at hand.
+
+    `OKAKI_CONFORMANCE_RUNNER` wins when set - even when it points nowhere,
+    which is an error rather than a fallback, so a CI job that exports a wrong
+    path cannot silently drift to a stale local build. Otherwise the default
+    build directories of this checkout are probed.
+    """
+    override = os.environ.get("OKAKI_CONFORMANCE_RUNNER")
+    if override is not None:
+        return override if os.path.isfile(override) else None
+    names = ("okaki_conformance_runner", "okaki_conformance_runner.exe")
+    bases = ("build", "build-engine", "build-cfsmoke")
+    layouts = (
+        ("core",),
+        ("core", "Release"),
+        ("core", "Debug"),
+    )
+    for base in bases:
+        for layout in layouts:
+            for name in names:
+                candidate = os.path.join(root, base, *layout, name)
+                if os.path.isfile(candidate):
+                    return candidate
+    return None
+
+
+def engine_vector_command(suite: str, vector_input: dict, workdir: str) -> tuple[list[str], str] | VectorFailure:
+    """Materialise one vector's input as runner files; return (argv, label).
+
+    A vector the adapter cannot even prepare is a failure of the vector, not
+    of the runner: the corpus is wrong, and saying so here keeps the runner's
+    exit code meaning only what the runner decided.
+    """
+    vector_id = str(vector_input.get("__id", "<no id>"))
+    if suite == "gguf":
+        hex_digits = vector_input.get("bytes")
+        if not isinstance(hex_digits, str):
+            return VectorFailure(vector_id, "input.bytes is missing or is not a string")
+        try:
+            data = bytes.fromhex(hex_digits)
+        except ValueError as error:
+            return VectorFailure(vector_id, f"input.bytes is not valid hex: {error}")
+        if not data:
+            return VectorFailure(vector_id, "input.bytes is empty")
+        path = os.path.join(workdir, "input.gguf")
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return ["gguf", path], "gguf"
+
+    template = vector_input.get("template")
+    if not isinstance(template, str):
+        return VectorFailure(vector_id, "input.template is missing or is not a string")
+    path = os.path.join(workdir, "template.txt")
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(template)
+    if "context" not in vector_input:
+        return ["template-parse", path], "template-parse"
+    context_path = os.path.join(workdir, "context.json")
+    with open(context_path, "w", encoding="utf-8") as handle:
+        json.dump(vector_input["context"], handle, ensure_ascii=False)
+    return ["template-render", path, context_path], "template-render"
+
+
+def run_engine_vector(binary: str, suite: str, entry: Any) -> VectorFailure | None:
+    """Run one gguf/template vector against the runner; None means it matched."""
+    if not isinstance(entry, dict):
+        return VectorFailure("<no id>", "vector is not a mapping")
+    vector_id = str(entry.get("id", "<no id>"))
+    expect = entry.get("expect")
+    vector_input = entry.get("input")
+    if not isinstance(expect, dict) or not isinstance(vector_input, dict):
+        return VectorFailure(vector_id, "vector is missing its input or expect mapping")
+    labeled = {"__id": vector_id, **vector_input}
+    with tempfile.TemporaryDirectory(prefix="okaki-cf-") as workdir:
+        prepared = engine_vector_command(suite, labeled, workdir)
+        if isinstance(prepared, VectorFailure):
+            return prepared
+        argv, label = prepared
+        try:
+            completed = subprocess.run(
+                [binary, *argv], capture_output=True, timeout=RUNNER_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return VectorFailure(vector_id, f"the runner did not answer '{label}' within "
+                                           f"{RUNNER_TIMEOUT_SECONDS}s")
+        except OSError as error:
+            return VectorFailure(vector_id, f"cannot execute the runner binary: {error}")
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", errors="replace").strip()
+        return VectorFailure(vector_id, f"the runner could not run '{label}' "
+                                        f"(exit {completed.returncode}): {detail}")
+    token_line, _, payload = completed.stdout.partition(b"\n")
+    token = token_line.decode("utf-8", errors="replace").strip()
+    expected_ok = expect.get("ok")
+    if expected_ok is True:
+        if token != "OK":
+            return VectorFailure(vector_id, f"expected status OK, the runner said '{token}'")
+        if "output" in expect:
+            expected_output = expect["output"]
+            if payload != expected_output.encode("utf-8"):
+                return VectorFailure(
+                    vector_id,
+                    f"rendered output mismatch: expected {expected_output!r}, "
+                    f"got {payload.decode('utf-8', errors='replace')!r}",
+                )
+        return None
+    expected_code = expect.get("code")
+    if token != expected_code:
+        return VectorFailure(vector_id, f"expected status '{expected_code}', "
+                                        f"the runner said '{token}'")
+    return None
+
+
 def run_selftest(fragment: Any, root: str) -> tuple[str, list[str]]:
-    """The only implemented suite: does the validator reach the documented verdict?
+    """Does the validator reach the documented verdict on one fragment?
 
     The harness testing itself is the point of landing it before any
     implementation: the rules above are the contract PR-023b-2, PR-025b, and
@@ -627,24 +774,40 @@ def main(argv: list[str]) -> int:
     # Execution is gated on the corpus being trustworthy: an unusable corpus
     # reports its findings and stops rather than running a subset of it.
     if not findings:
+        binaries: dict[str, str] = {}
         for name, document in documents:
             suite = document.get("suite") if isinstance(document, dict) else None
             if suite not in IMPLEMENTED:
                 print(f"error: {name}: suite '{suite}' has no implementation "
                       f"({SUITES.get(suite, 'unknown suite')})", file=sys.stderr)
                 return 1
+            if suite in ENGINE_SUITES and suite not in binaries:
+                binary = locate_runner(root)
+                if binary is None:
+                    print(f"error: {name}: suite '{suite}' needs the C++ conformance "
+                          f"runner; build target okaki_conformance_runner "
+                          f"(cmake -S engine -B build && cmake --build build --target "
+                          f"okaki_conformance_runner) or set OKAKI_CONFORMANCE_RUNNER",
+                          file=sys.stderr)
+                    return 1
+                binaries[suite] = binary
             for entry in document.get("vectors", []):
-                expect = entry.get("expect", {}) if isinstance(entry, dict) else {}
-                verdict, reasons = run_selftest(entry.get("input"), root)
                 ran += 1
-                if verdict != expect.get("verdict") or (
-                    isinstance(expect.get("reason"), str) and expect["reason"] not in reasons
-                ):
-                    failures.append(VectorFailure(
-                        entry.get("id", "<no id>"),
-                        f"expected verdict '{expect.get('verdict')}' with reason "
-                        f"'{expect.get('reason')}', got '{verdict}' with reasons {reasons}",
-                    ))
+                if suite == "selftest":
+                    expect = entry.get("expect", {}) if isinstance(entry, dict) else {}
+                    verdict, reasons = run_selftest(entry.get("input"), root)
+                    if verdict != expect.get("verdict") or (
+                        isinstance(expect.get("reason"), str) and expect["reason"] not in reasons
+                    ):
+                        failures.append(VectorFailure(
+                            entry.get("id", "<no id>"),
+                            f"expected verdict '{expect.get('verdict')}' with reason "
+                            f"'{expect.get('reason')}', got '{verdict}' with reasons {reasons}",
+                        ))
+                else:
+                    failure = run_engine_vector(binaries[suite], suite, entry)
+                    if failure is not None:
+                        failures.append(failure)
 
     for finding in findings:
         print(f"REJECTED {finding.reason}: {finding.detail}", file=sys.stderr)

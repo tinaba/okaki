@@ -519,11 +519,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-pip
           python3 -m pip install --break-system-packages pyyaml
+      - name: Build the C++ conformance runner
+        # The engine-backed suites (gguf, template) execute vectors against the
+        # real parser, so the job builds the test-only runner it needs. Plain
+        # configure, no vcpkg preset: okaki_conformance_runner links only
+        # okaki_core, and the message-only core build configures without
+        # protobuf/gRPC (see engine/CMakeLists.txt).
+        run: |
+          cmake -S engine -B build-conformance -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-conformance --target okaki_conformance_runner
       - name: Run the conformance corpus
         # REF-008 / A-5 / design §14.2. The runner fails closed: a corpus that
         # is missing, empty, malformed, unlicensed, or names a suite with no
         # implementation exits non-zero rather than reporting a green build.
         # --self-test additionally proves the runner refuses unusable corpora.
+        env:
+          OKAKI_CONFORMANCE_RUNNER: ${{ github.workspace }}/build-conformance/okaki_conformance_runner
         run: python3 tests/conformance/run_conformance.py --self-test
 
   certified-runner:
