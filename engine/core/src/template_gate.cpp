@@ -120,13 +120,13 @@ TemplateGateVerdict check_model_template(const TemplateSupportMatrix& matrix,
                           "' is not listed in the template support matrix; okaki has no "
                           "sampled evidence that this family's templates stay within the "
                           "documented subset",
-                      std::move(digest));
+                      digest);
     }
     if (row->status != kStatusSupported) {
         return reject(TemplateGateOutcome::RejectedFamily, kFamilyUnsupportedCode,
                       "chat template family '" + row->id + "' is listed as '" + row->status +
                           "'; template sampling has not produced evidence to admit it",
-                      std::move(digest));
+                      digest);
     }
 
     okaki::loader::TemplateAst parsed;
@@ -137,7 +137,7 @@ TemplateGateVerdict check_model_template(const TemplateSupportMatrix& matrix,
                       okaki::loader::template_status_error_code(status),
                       std::string("chat template rejected: ") +
                           okaki::loader::template_status_name(status),
-                      std::move(digest));
+                      digest);
     }
 
     TemplateGateVerdict verdict;
@@ -146,7 +146,7 @@ TemplateGateVerdict check_model_template(const TemplateSupportMatrix& matrix,
     verdict.reason = "chat template family '" + row->id +
                      "' is supported and the template parses within subset " +
                      std::string(kTemplateGateSubsetVersion);
-    verdict.chat_template_digest = std::move(digest);
+    verdict.chat_template_digest = digest;
     return verdict;
 }
 

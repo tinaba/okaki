@@ -202,7 +202,7 @@ void test_unsupported_construct_rejected_at_registration() {
     assert(std::string(verdict.error_code) == "OKK-TPL-UNSUPPORTED");
     assert(!verdict.reason.empty());
     // A ceiling breach and a malformed template carry their own codes.
-    std::string deep(17 * 16, ' ');
+    std::string deep(static_cast<std::string::size_type>(17) * 16, ' ');
     for (int i = 0; i < 17; ++i) {
         deep += "{% if true %}";
     }
