@@ -2,15 +2,16 @@
 
 ## Codes covered
 
-`OKK-TPL-UNSUPPORTED`, `OKK-TPL-LIMIT`, `OKK-TPL-MALFORMED`
+`OKK-TPL-FAMILY-UNSUPPORTED`, `OKK-TPL-UNSUPPORTED`, `OKK-TPL-LIMIT`, `OKK-TPL-MALFORMED`
 
 ## Symptom
 
-A model is imported successfully, but loading it into the one active model
-instance returns HTTP 422 with one of:
+A model is rejected at registration (or import into the one active model
+instance returns HTTP 422) with one of:
 
 | Code | Meaning |
 |---|---|
+| `OKK-TPL-FAMILY-UNSUPPORTED` | The model's chat-template family (`general.architecture`) is not listed as `supported` in `schema/templates/support-matrix.yaml` — either the family is absent from the matrix or its row is still `awaiting-corpus`, so okaki has no sampled evidence that the family's templates stay within the subset. |
 | `OKK-TPL-UNSUPPORTED` | The template uses a statement, expression, filter, or name that is outside the subset in `schema/templates/jinja-subset.yaml` — for example `{% macro %}`, arithmetic, slicing, a method call, a filter like `sort`, or the Jinja `loop` object. |
 | `OKK-TPL-LIMIT` | The template is deeper or larger than the parse ceiling: nesting beyond 16 levels, more than 4096 statements, or more than 16384 AST nodes. |
 | `OKK-TPL-MALFORMED` | The template is not well-formed: an unterminated `{{` or `{%`, an unterminated or badly escaped string literal, an empty expression, or an unclosed or mismatched block. |
@@ -29,9 +30,11 @@ instead of approximating it: a silently dropped `{% macro %}` or a mis-evaluated
 arithmetic expression is worse than a rejected model.
 
 The support matrix is data, not code: `schema/templates/jinja-subset.yaml` is
-the normative list, and the parser is written against it. The three codes
-separate the operator's real questions — "does this model ship a template okaki
-can run?", "is it too big?", or "is it broken?" — because the fixes differ.
+the normative construct list and `schema/templates/support-matrix.yaml` maps
+model families to sampled evidence, and the parser is written against the
+first. The four codes separate the operator's real questions — "has this
+family been sampled at all?", "does this model ship a template okaki can
+run?", "is it too big?", or "is it broken?" — because the fixes differ.
 
 There is no flag that accepts an unsupported template. Adding one would defeat
 the control.
@@ -58,7 +61,26 @@ the control.
    `loop.index`, the `sort`/`map`/`items` filters), or the template asks for a
    Python builtin (`range`, `dict`, `self`) that is never available.
 
-3. For `OKK-TPL-UNSUPPORTED`, decide between the two real options:
+3. For `OKK-TPL-FAMILY-UNSUPPORTED`, the rejection is about the family, not
+   the template's contents — the engine never parsed a template from an
+   unsampled family:
+
+   ```sh
+   # Is the model's `general.architecture` in the matrix, and with what status?
+   grep -A2 "id:" schema/templates/support-matrix.yaml
+   ```
+
+   Two cases, no runtime override for either:
+
+   - **The family row is `awaiting-corpus`.** Template sampling for that
+     family is tracked in issue #105 (conformance corpus). The model cannot be
+     registered until the row moves to `supported` with recorded samples.
+   - **The family is absent from the matrix.** That is a deliberate gap, not a
+     missing line to paste in: adding a row is a data change that follows the
+     sampling procedure at the top of `schema/templates/support-matrix.yaml`,
+     never a convenience edit to unblock one model.
+
+4. For `OKK-TPL-UNSUPPORTED`, decide between the two real options:
 
    - **Pick a model whose template is within the subset.** Many chat templates
      published for a model reduce to `{% if %}`, `{% for %}`, string literals,
@@ -68,7 +90,7 @@ the control.
      issue, an entry in `schema/templates/jinja-subset.yaml`, a conformance
      vector, and the parser change, in that order. Never widen the parser first.
 
-4. For `OKK-TPL-LIMIT`, the ceiling is a bound on parse work, not on model
+5. For `OKK-TPL-LIMIT`, the ceiling is a bound on parse work, not on model
    quality. Confirm which ceiling fired from the reported status:
 
    ```sh
@@ -79,7 +101,7 @@ the control.
    enough to be worth reading. Raising a ceiling is a documented capacity
    change and goes through an issue and a design note, not a runtime flag.
 
-5. For `OKK-TPL-MALFORMED`, the template is damaged or was generated for a
+6. For `OKK-TPL-MALFORMED`, the template is damaged or was generated for a
    different engine. Do not edit it in place and do not re-import the same
    bytes:
 
@@ -92,7 +114,7 @@ the control.
    the GGUF is itself malformed. Capture a diagnostic bundle and escalate; do
    not relax the parser.
 
-6. Every rejection is written to the audit log with the code, the model, and
+7. Every rejection is written to the audit log with the code, the model, and
    the template digest, so the decision to run a different model is auditable.
 
 ## Escalation

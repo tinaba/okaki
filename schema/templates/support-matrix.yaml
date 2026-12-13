@@ -1,0 +1,68 @@
+# Template support matrix (PR-026c, TF-02, design §7.3).
+#
+# This file answers the registration-time question the subset spec does not:
+# which model families' chat templates okaki admits. The normative construct
+# list stays in schema/templates/jinja-subset.yaml; the matrix maps a GGUF
+# `general.architecture` value to whether the engine has sampled that family's
+# published templates against the subset.
+#
+# Fail-closed rules the engine enforces (design §7.3, requirements §1):
+#   * A family that is not listed here, or is listed with a status other than
+#     `supported`, is rejected at registration with OKK-TPL-FAMILY-UNSUPPORTED.
+#     There is no runtime flag that admits an unlisted family.
+#   * A listed `supported` family still parses its template under the subset;
+#     any construct the subset refuses is rejected with the parser's own
+#     OKK-TPL-* code, never approximated.
+#
+# Family sampling: broad family sampling across the seeded certified model
+# list is tracked in issue #105 (conformance corpus) and the certified model
+# list decision. Until sampled evidence exists, every family below carries
+# `status: awaiting-corpus` — the matrix ships the shape and the gate, not
+# invented coverage. Moving a row to `supported` requires the sampled
+# templates to be recorded under `sampled_templates` with their provenance.
+schema_version: 1
+matrix_revision: 1
+subset_version: 1.0.0
+
+fail_closed:
+  lossy_approximation_allowed: false
+  on_matrix_invalid: reject_registration
+  on_family_unlisted: reject_registration
+  on_family_not_supported: reject_registration
+  on_unsupported_construct: reject_registration
+  error_codes:
+    family_unlisted: OKK-TPL-FAMILY-UNSUPPORTED
+    family_not_supported: OKK-TPL-FAMILY-UNSUPPORTED
+    unsupported_construct: OKK-TPL-UNSUPPORTED
+    limit_exceeded: OKK-TPL-LIMIT
+    malformed_template: OKK-TPL-MALFORMED
+
+# Seeded from the widely deployed GGUF chat-template families and the family
+# names in docs/references; each row awaits corpus sampling from #105. The
+# list is intentionally not the certified model list (that decision is open);
+# it is the family surface the matrix gate is built to admit.
+families:
+  - id: llama
+    status: awaiting-corpus
+    note: "Llama 2/3 chat templates; commonly use tool-calling blocks that extend past the subset — sampling must record which variants pass."
+    sampled_templates: []
+
+  - id: qwen2
+    status: awaiting-corpus
+    note: "Qwen2/Qwen2.5 templates; jinja variants commonly stay within if/for/string concat."
+    sampled_templates: []
+
+  - id: mistral
+    status: awaiting-corpus
+    note: "Mistral Instruct v3 / Mistral-Nemo style templates; `[INST]` fallback templates are not Jinja and are out of scope for this matrix."
+    sampled_templates: []
+
+  - id: gemma
+    status: awaiting-corpus
+    note: "Gemma/Gemma 2/3 chat templates; recent variants add tool-use branches that must be sampled explicitly."
+    sampled_templates: []
+
+  - id: phi3
+    status: awaiting-corpus
+    note: "Phi-3/Phi-3.5/Phi-4 templates; viceroy-style templates rely on message-role branching."
+    sampled_templates: []

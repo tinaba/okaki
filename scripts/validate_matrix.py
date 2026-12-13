@@ -4,7 +4,8 @@
 Validates, without inventing values:
   - schema/compatibility.yaml        (RT-COMP-001..005)
   - schema/capability/*.yaml        (RT-OP-001..005)
-  - schema/templates/*.yaml         (chat-template subset spec, design §7.3 / TF-02)
+  - schema/templates/*.yaml         (chat-template subset spec + support matrix,
+                                     design §7.3 / TF-02)
 
 Core rules:
   - Every entry/row must carry every field its schema requires (RT-COMP-001,
@@ -85,6 +86,24 @@ TEMPLATE_FAIL_CLOSED_REQUIRED = [
 TEMPLATE_LIMITS_REQUIRED = ["max_depth", "max_statements", "max_nodes", "max_output_bytes"]
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 TPL_CODE_RE = re.compile(r"^OKK-TPL-[A-Z][A-Z0-9-]*$")
+
+# Template support matrix (schema/templates/support-matrix.yaml, PR-026c):
+# family rows gate registration by GGUF `general.architecture`. A family is
+# only `supported` when its published templates were sampled against the
+# subset spec and the samples are recorded — an empty `supported` row is
+# invented coverage, which TF-02 forbids (TF-02, design §7.3).
+MATRIX_TOP_REQUIRED = ["schema_version", "matrix_revision", "subset_version",
+                       "fail_closed", "families"]
+MATRIX_ROW_REQUIRED = ["id", "status", "note", "sampled_templates"]
+MATRIX_ROW_STATUSES = {"supported", "awaiting-corpus"}
+MATRIX_FAIL_CLOSED_REQUIRED = [
+    "lossy_approximation_allowed", "on_matrix_invalid", "on_family_unlisted",
+    "on_family_not_supported", "on_unsupported_construct", "error_codes",
+]
+MATRIX_FAIL_CLOSED_CODES_REQUIRED = [
+    "family_unlisted", "family_not_supported", "unsupported_construct",
+    "limit_exceeded", "malformed_template",
+]
 
 # Required fields per construct category, split by whether the construct is
 # supported (PR-026b renders it) or unsupported (PR-026c rejects it). An
@@ -324,6 +343,92 @@ def validate_template_spec(path: str, errors: list[str]) -> int:
     return count
 
 
+def validate_template_matrix(path: str, spec_versions: dict[str, str],
+                             errors: list[str]) -> int:
+    """Validate the template support matrix (design §7.3, PR-026c)."""
+    data = load(path, errors)
+    if not isinstance(data, dict):
+        errors.append(f"{path}: top level must be a mapping")
+        return 0
+    for field in MATRIX_TOP_REQUIRED:
+        if field not in data:
+            errors.append(f"{path}: missing {field}")
+
+    subset_version = data.get("subset_version", "")
+    if not isinstance(subset_version, str) or not SEMVER_RE.match(subset_version):
+        errors.append(f"{path}: subset_version must be '<major>.<minor>.<patch>'")
+    elif spec_versions and subset_version not in spec_versions.values():
+        errors.append(
+            f"{path}: subset_version '{subset_version}' does not match the subset spec "
+            f"version(s) {sorted(spec_versions.values())}")
+
+    policy = data.get("fail_closed")
+    if not isinstance(policy, dict):
+        errors.append(f"{path}: fail_closed must be a mapping")
+    else:
+        for field in MATRIX_FAIL_CLOSED_REQUIRED:
+            if field not in policy:
+                errors.append(f"{path}: fail_closed missing required field '{field}'")
+        if policy.get("lossy_approximation_allowed") is not False:
+            errors.append(
+                f"{path}: fail_closed.lossy_approximation_allowed must be false (TF-02)")
+        for field in MATRIX_FAIL_CLOSED_REQUIRED:
+            value = policy.get(field)
+            if isinstance(value, str) and field != "error_codes" and value != "reject_registration":
+                errors.append(
+                    f"{path}: fail_closed.{field} must be 'reject_registration'; "
+                    f"the matrix gate never admits a family by fallback")
+        codes = policy.get("error_codes")
+        if not isinstance(codes, dict):
+            errors.append(f"{path}: fail_closed.error_codes must be a mapping")
+        else:
+            for reason in MATRIX_FAIL_CLOSED_CODES_REQUIRED:
+                code = codes.get(reason)
+                if not isinstance(code, str) or not TPL_CODE_RE.match(code):
+                    errors.append(
+                        f"{path}: fail_closed.error_codes.{reason} must be an OKK-TPL-* code literal")
+            for reason in codes:
+                if reason not in MATRIX_FAIL_CLOSED_CODES_REQUIRED:
+                    errors.append(f"{path}: fail_closed.error_codes unknown reason '{reason}'")
+
+    families = data.get("families")
+    if not isinstance(families, list):
+        errors.append(f"{path}: families must be a list")
+        return 0
+    if not families:
+        errors.append(f"{path}: families is empty; a gate with no rows rejects everything "
+                      f"by absence and hides which families were meant to be sampled")
+    seen: set[str] = set()
+    for i, row in enumerate(families):
+        label = f"{path}: families[{i}]"
+        if not isinstance(row, dict):
+            errors.append(f"{label}: must be a mapping")
+            continue
+        for field in MATRIX_ROW_REQUIRED:
+            if field not in row:
+                errors.append(f"{label}: missing required field '{field}'")
+        fid = row.get("id")
+        if not isinstance(fid, str) or not fid.strip():
+            errors.append(f"{label}: id must be a non-empty string")
+        elif fid in seen:
+            errors.append(f"{label}: duplicate family id '{fid}'")
+        seen.add(fid)
+        status = row.get("status")
+        if status not in MATRIX_ROW_STATUSES:
+            errors.append(f"{label}: status '{status}' not in {sorted(MATRIX_ROW_STATUSES)}")
+        note = row.get("note")
+        if not isinstance(note, str) or not note.strip():
+            errors.append(f"{label}: note must be a non-empty string")
+        samples = row.get("sampled_templates")
+        if not isinstance(samples, list):
+            errors.append(f"{label}: sampled_templates must be a list")
+        elif status == "supported" and not samples:
+            errors.append(
+                f"{label}: status 'supported' with no sampled_templates is invented "
+                f"coverage; record the sampled templates or keep the row 'awaiting-corpus'")
+    return len(families)
+
+
 def main(argv: list[str]) -> int:
     errors: list[str] = []
     compat_path = os.path.join(REPO, "schema", "compatibility.yaml")
@@ -337,9 +442,32 @@ def main(argv: list[str]) -> int:
     tpl_files = sorted(glob.glob(os.path.join(REPO, "schema", "templates", "*.yaml")))
     if not tpl_files:
         errors.append("schema/templates/*.yaml: no chat-template subset specification found")
-    tpl_count = 0
+    # Classify template files: a support matrix carries `families`, a subset
+    # spec carries `subset_version`. Specs are validated first so matrices can
+    # be checked against the spec version they claim to implement.
+    spec_paths: list[str] = []
+    spec_versions: dict[str, str] = {}
+    matrix_paths: list[str] = []
     for path in tpl_files:
+        data = load(path, errors)
+        if not isinstance(data, dict):
+            errors.append(f"{path}: top level must be a mapping")
+            continue
+        if "families" in data:
+            matrix_paths.append(path)
+        elif "subset_version" in data:
+            spec_paths.append(path)
+            spec_versions[path] = str(data.get("subset_version", ""))
+        else:
+            errors.append(
+                f"{path}: not a subset spec (no 'subset_version') and not a support "
+                f"matrix (no 'families')")
+    tpl_count = 0
+    for path in spec_paths:
         tpl_count += validate_template_spec(path, errors)
+    matrix_count = 0
+    for path in matrix_paths:
+        matrix_count += validate_template_matrix(path, spec_versions, errors)
     if errors:
         for err in errors:
             print(f"error: {err}")
@@ -347,7 +475,8 @@ def main(argv: list[str]) -> int:
         return 1
     print(f"ok: {compat_count} compatibility entries, "
           f"{row_count} capability rows across {len(cap_files)} matrix file(s), "
-          f"{tpl_count} template constructs across {len(tpl_files)} subset spec(s)")
+          f"{tpl_count} template constructs across {len(spec_paths)} subset spec(s), "
+          f"{matrix_count} support-matrix family rows across {len(matrix_paths)} matrix file(s)")
     return 0
 
 
