@@ -57,8 +57,24 @@ cat > "$body_file"
 # (e.g. the cygwin gawk used in local Git-Bash testing) mis-evaluate /i on
 # this pattern and match every line.
 result="$(awk '
-  BEGIN { IGNORECASE = 1; infence = 0; inset = 0; heading = 0; found = 0 }
-  /^[[:space:]]*(```|~~~)/ { infence = !infence; next }
+  BEGIN { IGNORECASE = 1; infence = 0; inset = 0; heading = 0; found = 0; fchar = "" }
+  {
+    # Fenced-code recognition follows CommonMark closely enough for body
+    # scanning: a backtick fence opens only when its line holds no further
+    # backticks (an info string containing backticks is not a valid fence),
+    # and a fence closes only on a line of at least as many of the same
+    # delimiter characters. A stray inline-code line at the start of a line
+    # (e.g. "```x```y") therefore cannot toggle the scanner into a fence.
+    line = $0
+    sub(/^[[:space:]]+/, "", line)
+    if (!infence) {
+      if (line ~ /^`{3,}[^`]*$/)       { infence = 1; fchar = "`"; next }
+      if (line ~ /^~{3,}/)             { infence = 1; fchar = "~"; next }
+    } else if ((fchar == "`" && line ~ /^`{3,}[[:space:]]*$/) ||
+               (fchar == "~" && line ~ /^~{3,}[[:space:]]*$/)) {
+      infence = 0; next
+    }
+  }
   infence { next }
   /^[[:space:]]*#{2,3}[[:space:]]+(Primary[[:space:]]+area|area)[[:space:]]*$/ {
     heading = 1; inset = 1; next
