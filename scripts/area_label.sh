@@ -48,34 +48,49 @@ cat > "$body_file"
 
 # Pull the first standalone `area:*`-looking line out of the Area section:
 # a level 2/3 heading whose text is "Area" or "Primary area" opens the
-# section; any following heading closes it.
+# section; any following heading closes it. Fenced code blocks (``` / ~~~)
+# are skipped entirely, so a quoted Markdown example inside e.g. the
+# "Observed behavior" field can never supply the answer. The same
+# fence-aware scan distinguishes "section present but no usable answer"
+# (HEADING) from "no section at all" (empty result).
 # IGNORECASE is set in BEGIN rather than with a /re/i flag: some awk builds
 # (e.g. the cygwin gawk used in local Git-Bash testing) mis-evaluate /i on
 # this pattern and match every line.
-answer="$(awk '
-  BEGIN { IGNORECASE = 1 }
-  /^[[:space:]]*#{2,3}[[:space:]]+(Primary[[:space:]]+area|area)[[:space:]]*$/ { inset=1; next }
-  /^[[:space:]]*#/ { inset=0 }
+result="$(awk '
+  BEGIN { IGNORECASE = 1; infence = 0; inset = 0; heading = 0; found = 0 }
+  /^[[:space:]]*(```|~~~)/ { infence = !infence; next }
+  infence { next }
+  /^[[:space:]]*#{2,3}[[:space:]]+(Primary[[:space:]]+area|area)[[:space:]]*$/ {
+    heading = 1; inset = 1; next
+  }
+  /^[[:space:]]*#/ { inset = 0 }
   # The answer is a standalone label name; surrounding backticks are
   # tolerated (API-filed issues often wrap it in inline code), then stripped.
   inset && $0 ~ /^[[:space:]]*`?area:[a-z-]+`?[[:space:]]*$/ {
     gsub(/^[[:space:]]+|[[:space:]]+$|`/, "")
+    print "ANSWER"
     print
+    found = 1
     exit
   }
+  END { if (!found && heading) print "HEADING" }
 ' "$body_file")"
 
-if [ -z "$answer" ]; then
-  # Distinguish "no section at all" (silent skip) from "section present but
-  # the answer is not a clean allowlist candidate" (triage request).
-  if grep -Eiq '^[[:space:]]*#{2,3}[[:space:]]+(Primary[[:space:]]+area|area)[[:space:]]*$' "$body_file"; then
-    detail="Area section found but contains no standalone 'area:*' answer line"
-    emit invalid "" "$detail"
-  else
+status="$(printf '%s\n' "$result" | sed -n '1p')"
+case "$status" in
+  ANSWER)
+    answer="$(printf '%s\n' "$result" | sed -n '2p')"
+    ;;
+  HEADING)
+    # Section present but no clean allowlist candidate inside (triage request).
+    emit invalid "" "Area section found but contains no standalone 'area:*' answer line"
+    exit 0
+    ;;
+  *)
     emit no-section ""
-  fi
-  exit 0
-fi
+    exit 0
+    ;;
+esac
 
 for allowed in $ALLOWLIST; do
   if [ "$answer" = "$allowed" ]; then

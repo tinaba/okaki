@@ -22,8 +22,20 @@ on:
   issues:
     types: [opened, edited]
 
+# `contents: read` is required for actions/checkout once any permissions are
+# declared: omitted permissions default to `none`, which would break the
+# authenticated fetch before the resolver step ever runs.
 permissions:
+  contents: read
   issues: write
+
+# Serialize runs per issue so overlapping open+edit events cannot race the
+# check-then-write label step (both runs would otherwise see "no area label"
+# and apply conflicting labels). cancel-in-progress: false queues the newer
+# run, which then re-reads the current issue body after the older run lands.
+concurrency:
+  group: area-label-${{ github.event.issue.number }}
+  cancel-in-progress: false
 
 env:
   GH_TOKEN: ${{ github.token }}
