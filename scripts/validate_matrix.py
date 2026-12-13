@@ -104,6 +104,16 @@ MATRIX_FAIL_CLOSED_CODES_REQUIRED = [
     "family_unlisted", "family_not_supported", "unsupported_construct",
     "limit_exceeded", "malformed_template",
 ]
+# The engine maps each rejection reason to exactly this registered code
+# (engine/core/src/template_gate.cpp); a data edit must not be able to
+# redirect a rejection reason to a differently-meaning code.
+MATRIX_EXPECTED_CODES = {
+    "family_unlisted": "OKK-TPL-FAMILY-UNSUPPORTED",
+    "family_not_supported": "OKK-TPL-FAMILY-UNSUPPORTED",
+    "unsupported_construct": "OKK-TPL-UNSUPPORTED",
+    "limit_exceeded": "OKK-TPL-LIMIT",
+    "malformed_template": "OKK-TPL-MALFORMED",
+}
 
 # Required fields per construct category, split by whether the construct is
 # supported (PR-026b renders it) or unsupported (PR-026c rejects it). An
@@ -373,8 +383,10 @@ def validate_template_matrix(path: str, spec_versions: dict[str, str],
             errors.append(
                 f"{path}: fail_closed.lossy_approximation_allowed must be false (TF-02)")
         for field in MATRIX_FAIL_CLOSED_REQUIRED:
-            value = policy.get(field)
-            if isinstance(value, str) and field != "error_codes" and value != "reject_registration":
+            if field in ("error_codes", "lossy_approximation_allowed"):
+                continue
+            # A blank or missing value must fail too: only the literal passes.
+            if policy.get(field) != "reject_registration":
                 errors.append(
                     f"{path}: fail_closed.{field} must be 'reject_registration'; "
                     f"the matrix gate never admits a family by fallback")
@@ -384,9 +396,11 @@ def validate_template_matrix(path: str, spec_versions: dict[str, str],
         else:
             for reason in MATRIX_FAIL_CLOSED_CODES_REQUIRED:
                 code = codes.get(reason)
-                if not isinstance(code, str) or not TPL_CODE_RE.match(code):
+                expected = MATRIX_EXPECTED_CODES[reason]
+                if code != expected:
                     errors.append(
-                        f"{path}: fail_closed.error_codes.{reason} must be an OKK-TPL-* code literal")
+                        f"{path}: fail_closed.error_codes.{reason} must be '{expected}' "
+                        f"(the engine's registered mapping); got {code!r}")
             for reason in codes:
                 if reason not in MATRIX_FAIL_CLOSED_CODES_REQUIRED:
                     errors.append(f"{path}: fail_closed.error_codes unknown reason '{reason}'")
@@ -422,6 +436,8 @@ def validate_template_matrix(path: str, spec_versions: dict[str, str],
         samples = row.get("sampled_templates")
         if not isinstance(samples, list):
             errors.append(f"{label}: sampled_templates must be a list")
+        elif any(not isinstance(s, str) or not s.strip() for s in samples):
+            errors.append(f"{label}: sampled_templates entries must be non-empty strings")
         elif status == "supported" and not samples:
             errors.append(
                 f"{label}: status 'supported' with no sampled_templates is invented "
@@ -462,6 +478,9 @@ def main(argv: list[str]) -> int:
             errors.append(
                 f"{path}: not a subset spec (no 'subset_version') and not a support "
                 f"matrix (no 'families')")
+    if matrix_paths and not spec_paths:
+        errors.append("schema/templates/*.yaml: support matrix present but no Jinja subset "
+                      "spec; a matrix's subset_version must match a spec it is checked against")
     tpl_count = 0
     for path in spec_paths:
         tpl_count += validate_template_spec(path, errors)
