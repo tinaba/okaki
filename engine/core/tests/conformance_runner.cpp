@@ -44,6 +44,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include "okaki/chat_template.h"
 #include "okaki/chat_template_render.h"
 #include "okaki/gguf_metadata.h"
@@ -77,16 +82,18 @@ bool read_file(const char* path, std::vector<std::uint8_t>& out) {
 
 // Reads `general.alignment` back out of the parsed metadata, the same way the
 // fuzz-lite driver does: the tensor-table parser takes the alignment as a
-// parameter precisely so key knowledge stays in one owner. A value under that
-// key that is not a u64 fails as kBadAlignment rather than falling back to the
-// default: silently substituting a default is the kind of degradation the
-// fail-closed policy refuses, and a wrong-typed alignment key is a malformed
-// file.
+// parameter precisely so key knowledge stays in one owner. The reference type
+// for the key is uint32 (docs/references/gguf-spec.md); the reader widens it
+// into the value's integer field, so the check is on the declared type, not
+// the width of the stored value. A value under that key that is not a u32
+// fails as kBadAlignment rather than falling back to the default: silently
+// substituting a default is the kind of degradation the fail-closed policy
+// refuses, and a wrong-typed alignment key is a malformed file.
 okaki::loader::GgufStatus declared_alignment(
     const std::vector<okaki::loader::GgufMetadataEntry>& entries, std::uint64_t& out) {
     for (const okaki::loader::GgufMetadataEntry& entry : entries) {
         if (entry.key == "general.alignment") {
-            if (entry.value.type != okaki::loader::GgufValueType::kUint64) {
+            if (entry.value.type != okaki::loader::GgufValueType::kUint32) {
                 return okaki::loader::GgufStatus::kBadAlignment;
             }
             out = entry.value.integer;
@@ -583,6 +590,16 @@ int command_template_render(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    // The protocol writes rendered bytes verbatim after the status line, and a
+    // text-mode stream would translate every LF into CRLF, so the harness's
+    // byte-for-byte comparison would reject a correct render. A failed mode
+    // switch means the protocol cannot be honoured, so it is a runner error.
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) {
+        std::fprintf(stderr, "ERR stdout: cannot set binary mode\n");
+        return 2;
+    }
+#endif
     if (argc >= 2) {
         const std::string_view command = argv[1];
         if (command == "gguf") {

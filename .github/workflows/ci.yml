@@ -534,7 +534,7 @@ jobs:
         # implementation exits non-zero rather than reporting a green build.
         # --self-test additionally proves the runner refuses unusable corpora.
         env:
-          OKAKI_CONFORMANCE_RUNNER: ${{ github.workspace }}/build-conformance/okaki_conformance_runner
+          OKAKI_CONFORMANCE_RUNNER: ${{ github.workspace }}/build-conformance/core/okaki_conformance_runner
         run: python3 tests/conformance/run_conformance.py --self-test
 
   certified-runner:

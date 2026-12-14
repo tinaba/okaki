@@ -357,6 +357,14 @@ def check_vector(
         # rendered vector needs the context to render with; a positive vector
         # without `output` merely asserts the template is accepted.
         if "output" in expect:
+            # A pinned output on a rejected vector would never be checked: the
+            # runner writes no render payload when the status is not kOk, so
+            # asserting one would silently pass on an error code alone.
+            if ok is False:
+                findings.append(Finding(
+                    "bad-output",
+                    f"{vector_id}: expect.output requires expect.ok to be true",
+                ))
             if not isinstance(expect["output"], str):
                 findings.append(Finding("bad-output", f"{vector_id}: expect.output is not a string"))
             vector_input = entry.get("input")
