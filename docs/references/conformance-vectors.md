@@ -129,6 +129,14 @@ Each row names the vectors the suite needs, who generates them, and what blocks 
 **Blocker:** none. These vectors are specification-derived and their status surface exists in
 `engine/core/include/okaki/gguf_metadata.h` and `gguf_tensor_table.h`.
 
+**Landed (2026-12-13).** `tests/conformance/gen_gguf_vectors.py` generates
+`tests/conformance/vectors/gguf.yaml` (29 vectors): the header/layout rows, the wrong-typed,
+duplicate, and ceiling-adjacent metadata rows, presence of the optional summary keys, all eight
+removed tensor type codes plus the above-ceiling code, and the alignment/offset/limit rows. Every
+byte sequence is built from the `gguf-spec` record's layout facts; no upstream file or fixture is
+involved, so the licence position is the hosting repository's MIT licence and there is no
+third-party observation to re-read.
+
 ### `template` — PR-026b (parser) and PR-026c (matrix)
 
 | Vector | Generated from | Expectation it pins |
@@ -138,8 +146,14 @@ Each row names the vectors the suite needs, who generates them, and what blocks 
 | depth, statement-count, and node-count ceilings at one-below and one-above | `kTemplateMaxDepth`, `kTemplateMaxStatements`, `kTemplateMaxNodes` | the ceiling fails closed and the output-size ceiling is not exceeded |
 | rendering results for the subset's admitted constructs | the subset plus `jinja2-docs` semantics | the renderer's output equals the specified output, byte for byte |
 
-**Blocker:** the rendering rows are blocked until the renderer exists (PR-026b renderer work);
-the parse rows are not blocked and land with it.
+**Blocker:** none as of 2026-12-13: the renderer exists, so the rendering rows are unblocked.
+`tests/conformance/gen_template_vectors.py` generates `tests/conformance/vectors/template.yaml`
+(58 vectors) covering the unsupported statement/expression/filter/name rows, the malformed rows,
+the depth/statement/node ceilings at one-below and one-above, byte-exact render results for the
+admitted constructs, and the render-side context refusals. Every template is authored from
+`schema/templates/jinja-subset.yaml`; no upstream template or fixture is involved, so the licence
+position is the hosting repository's MIT licence and there is no third-party observation to
+re-read. Tokenizer-dependent template behaviour stays deferred with OD-10 (#157).
 
 ### `tokenizer` — PR-025b
 
