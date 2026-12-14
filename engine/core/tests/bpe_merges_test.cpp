@@ -101,6 +101,7 @@ void test_status_names_and_codes() {
         BpeMergeStatus::kUnexpectedType,
         BpeMergeStatus::kEmptyElement,
         BpeMergeStatus::kMissingSeparator,
+        BpeMergeStatus::kMultipleSeparators,
         BpeMergeStatus::kEmptyPiece,
         BpeMergeStatus::kTokenTypeMismatch,
         BpeMergeStatus::kDuplicateMetadataKey,
@@ -124,6 +125,9 @@ void test_status_names_and_codes() {
            "OKK-TKN-MALFORMED");
     assert(std::string_view{
                bpe_merge_status_error_code(BpeMergeStatus::kMissingSeparator)} ==
+           "OKK-TKN-MALFORMED");
+    assert(std::string_view{
+               bpe_merge_status_error_code(BpeMergeStatus::kMultipleSeparators)} ==
            "OKK-TKN-MALFORMED");
     assert(std::string_view{bpe_merge_status_error_code(BpeMergeStatus::kEmptyPiece)} ==
            "OKK-TKN-MALFORMED");
@@ -220,12 +224,16 @@ void test_iterative_application() {
 }
 
 void test_split_at_first_separator_only() {
-    // "a b c" splits at the first 0x20: left "a", right "b c". The right piece
-    // is not a vocabulary entry, so the table is refused — no re-splitting or
-    // trimming rescues it.
-    const std::vector<GgufValue> tokens{make_string("a")};
+    // A second 0x20 is a shape malformation even when both halves resolve: the
+    // pinned invariant is that a piece contains no 0x20 (a space inside a
+    // piece is written as the replacement character), so "a b c" is not a
+    // merge the pinned encoding describes. The vocabulary carries "b c" and
+    // "ab c" here, so lookups would succeed — the refusal is the shape check,
+    // not a lookup failure hiding behind it.
+    const std::vector<GgufValue> tokens{
+        make_string("a"), make_string("b c"), make_string("ab c")};
     BpeMergeTable table;
-    assert(load(table, tokens, {make_string("a b c")}) == BpeMergeStatus::kUnresolvablePiece);
+    assert(load(table, tokens, {make_string("a b c")}) == BpeMergeStatus::kMultipleSeparators);
 }
 
 void test_shape_malformations() {
@@ -244,16 +252,26 @@ void test_shape_malformations() {
     // No 0x20 at all.
     assert(load(table, tokens, {make_string("he")}) == BpeMergeStatus::kMissingSeparator);
 
+    // More than one 0x20.
+    assert(load(table, tokens, {make_string("h e l")}) == BpeMergeStatus::kMultipleSeparators);
+
     // An empty piece on either side of the separator: " h", "h ", and " ".
     assert(load(table, tokens, {make_string(" h")}) == BpeMergeStatus::kEmptyPiece);
     assert(load(table, tokens, {make_string("h ")}) == BpeMergeStatus::kEmptyPiece);
     assert(load(table, tokens, {make_string(" ")}) == BpeMergeStatus::kEmptyPiece);
 
-    // A rejected load leaves the table empty, never half-loaded: reload the
-    // same table with a valid one and only the valid one applies.
+    // A rejected load leaves the table empty, never half-loaded — not even the
+    // rules of a valid prefix: a good element followed by a malformed one is
+    // refused whole, and the refused table applies nothing.
     BpeMergeTable reused;
-    assert(load(reused, tokens, {make_string("nospace")}) == BpeMergeStatus::kMissingSeparator);
+    const std::vector<GgufValue> prefix_then_bad{make_string("h e"), make_string("nospace")};
+    assert(reused.load(prefix_then_bad, tokens, {}) == BpeMergeStatus::kMissingSeparator);
     assert(reused.empty());
+    std::vector<std::string_view> pieces;
+    reused.apply("he", pieces);
+    // No rule fired: the refused load left nothing behind.
+    const std::vector<std::string_view> atomic_pieces{"h", "e"};
+    assert(pieces == atomic_pieces);
     assert(load(reused, tokens, {make_string("h e")}) == BpeMergeStatus::kOk);
     assert(reused.rules().size() == 1);
 }
@@ -400,6 +418,17 @@ void test_entries_overload() {
                                        .value = make_string("a b")};
     const std::span<const GgufMetadataEntry> wrong_entry{&wrong_type, 1};
     assert(table.load(wrong_entry, tokens, {}) == BpeMergeStatus::kUnexpectedType);
+
+    // An empty array of the wrong element type is refused too: the reader keeps
+    // the declaration, so there is no element that could reveal the wrong type.
+    GgufValue empty_wrong_type;
+    empty_wrong_type.type = GgufValueType::kArray;
+    empty_wrong_type.element_type = GgufValueType::kUint32;
+    const GgufMetadataEntry wrong_type_empty{.key = "tokenizer.ggml.merges",
+                                             .value = empty_wrong_type};
+    const std::span<const GgufMetadataEntry> wrong_empty_entry{&wrong_type_empty, 1};
+    assert(table.load(wrong_empty_entry, tokens, {}) == BpeMergeStatus::kUnexpectedType);
+    assert(table.empty());
 }
 
 // --- load_tokenizer integration: the accepted table is handed on through
@@ -469,6 +498,17 @@ void test_load_tokenizer_integration() {
     assert(std::string_view{
                tokenizer_status_error_code(TokenizerStatus::kMergeDependent)} ==
            "OKK-TKN-MERGE-DEPENDENT");
+    assert(vocab.tokens.empty());
+    assert(table.empty());
+
+    // A reload that fails *before* the merge block never leaves the previous
+    // model's table behind: `out_merges` is cleared at entry, so a refusal
+    // from an earlier check cannot strand stale rules on the caller.
+    assert(load_tokenizer(with_merges, vocab, &table) == TokenizerStatus::kOk);
+    assert(!table.empty());
+    const std::vector<GgufMetadataEntry> merges_without_vocab{merges_entry(merges)};
+    assert(load_tokenizer(merges_without_vocab, vocab, &table) ==
+           TokenizerStatus::kMissingVocabulary);
     assert(vocab.tokens.empty());
     assert(table.empty());
 }

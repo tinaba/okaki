@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 
 namespace okaki::loader {
 namespace {
@@ -97,7 +98,12 @@ BpeMergeStatus BpeMergeTable::load(std::span<const GgufValue> merge_elements,
         }
     }
 
-    rules_.reserve(merge_elements.size());
+    // Rules and ranks are built locally and committed only when every element
+    // passes, so a rejected load never leaves the rules of a valid prefix
+    // behind — the table is empty after any rejection, as its contract says.
+    std::vector<BpeMergePair> rules;
+    std::map<std::pair<std::string_view, std::string_view>, std::uint32_t> ranks;
+    rules.reserve(merge_elements.size());
     for (const GgufValue& element : merge_elements) {
         // Shape is judged before semantics, element by element in array order:
         // the first malformation ends the load, so a rejected table is never
@@ -113,11 +119,16 @@ BpeMergeStatus BpeMergeTable::load(std::span<const GgufValue> merge_elements,
         if (separator == std::string_view::npos) {
             return BpeMergeStatus::kMissingSeparator;
         }
+        // A second 0x20 is a shape malformation even when both halves happen
+        // to resolve: the pinned invariant is that a piece contains no 0x20
+        // (a space inside a piece is written as the replacement character),
+        // so an element with two separators is not a merge the pinned encoding
+        // describes. Refused rather than re-split or guessed.
+        if (text.find(' ', separator + 1) != std::string_view::npos) {
+            return BpeMergeStatus::kMultipleSeparators;
+        }
         // Split at the first 0x20, byte for byte: no unescaping, no trimming,
-        // no other normalisation. The right piece may itself contain further
-        // 0x20 only if a vocabulary piece does, which the writer's own
-        // invariant says it does not — but the invariant is the writer's, and
-        // the reader splits where the format says.
+        // no other normalisation.
         const BpeMergePair pair{text.substr(0, separator), text.substr(separator + 1)};
         if (pair.left.empty() || pair.right.empty()) {
             return BpeMergeStatus::kEmptyPiece;
@@ -137,9 +148,9 @@ BpeMergeStatus BpeMergeTable::load(std::span<const GgufValue> merge_elements,
 
         // The same ordered pair at two ranks would make the array order —
         // precedence, the whole meaning of it — ambiguous.
-        if (!rank_
+        if (!ranks
                  .emplace(std::pair<std::string_view, std::string_view>{pair.left, pair.right},
-                          static_cast<std::uint32_t>(rules_.size()))
+                          static_cast<std::uint32_t>(rules.size()))
                  .second) {
             return BpeMergeStatus::kDuplicatePair;
         }
@@ -175,8 +186,10 @@ BpeMergeStatus BpeMergeTable::load(std::span<const GgufValue> merge_elements,
         // to a token. Such a residual piece fails the encode with no
         // byte-split fallback (§16 OD-10) — an encode-stage rule, not a load
         // one — and with `token_types` absent there is no type to consult.
-        rules_.push_back(pair);
+        rules.push_back(pair);
     }
+    rules_ = std::move(rules);
+    rank_ = std::move(ranks);
     return BpeMergeStatus::kOk;
 }
 
@@ -199,7 +212,10 @@ BpeMergeStatus BpeMergeTable::load(std::span<const GgufMetadataEntry> entries,
         clear();
         return BpeMergeStatus::kOk;
     }
-    if (merges->type != GgufValueType::kArray) {
+    // The declared element type is judged even for an empty array: the reader
+    // keeps the declaration, so an empty array of the wrong element type is
+    // still a wrongly typed `tokenizer.ggml.merges`, not an atomic vocabulary.
+    if (merges->type != GgufValueType::kArray || merges->element_type != GgufValueType::kString) {
         clear();
         return BpeMergeStatus::kUnexpectedType;
     }
@@ -262,6 +278,8 @@ const char* bpe_merge_status_name(BpeMergeStatus status) noexcept {
             return "empty merge element";
         case BpeMergeStatus::kMissingSeparator:
             return "merge element missing separator";
+        case BpeMergeStatus::kMultipleSeparators:
+            return "merge element has multiple separators";
         case BpeMergeStatus::kEmptyPiece:
             return "empty merge piece";
         case BpeMergeStatus::kTokenTypeMismatch:
@@ -285,6 +303,7 @@ const char* bpe_merge_status_error_code(BpeMergeStatus status) noexcept {
         case BpeMergeStatus::kUnexpectedType:
         case BpeMergeStatus::kEmptyElement:
         case BpeMergeStatus::kMissingSeparator:
+        case BpeMergeStatus::kMultipleSeparators:
         case BpeMergeStatus::kEmptyPiece:
         case BpeMergeStatus::kTokenTypeMismatch:
         case BpeMergeStatus::kDuplicateMetadataKey:

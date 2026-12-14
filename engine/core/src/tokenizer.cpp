@@ -300,6 +300,11 @@ void apply_tokenizer_slot(TokenizerKeySlot slot, const GgufValue& value,
 TokenizerStatus load_tokenizer(std::span<const GgufMetadataEntry> entries,
                                TokenizerVocabulary& out,
                                BpeMergeTable* out_merges) noexcept {
+    // Cleared before any validation: a rejected load empties every output, so
+    // a caller can never read a previous model's merge table after a refusal.
+    if (out_merges != nullptr) {
+        out_merges->clear();
+    }
     TokenizerLoad load;
     std::uint64_t seen = 0;
     bool duplicate = false;
@@ -411,9 +416,8 @@ TokenizerStatus load_tokenizer(std::span<const GgufMetadataEntry> entries,
     // types by piece, so it runs only once both are known self-consistent. An
     // absent or empty table is the format's atomic vocabulary and succeeds as
     // an empty table; a declared one must pass OD-10 validation in full.
-    if (out_merges != nullptr) {
-        out_merges->clear();
-    }
+    // (`out_merges` was cleared at entry, so every early return above already
+    // left it empty.)
     if (load.merge_presence == FieldPresence::kPresent && !load.merge_elements.empty()) {
         BpeMergeTable merges;
         const BpeMergeStatus merge_status =

@@ -41,8 +41,9 @@ struct BpeMergePair {
     std::string_view right;
 };
 
-// What became of a merge-table load. Append-only: new reasons take the next
-// number, and an existing number never changes meaning.
+// What became of a merge-table load. The numbers are internal — what callers
+// see is the registry code from `bpe_merge_status_error_code`, never the raw
+// value — so a reason may join either group without breaking a contract.
 //
 // The first group after `kOk` are *shape* malformations — the element does not
 // have the pinned string form at all — and map to `OKK-TKN-MALFORMED`; the
@@ -63,6 +64,12 @@ enum class BpeMergeStatus : std::uint8_t {
     // exactly one space, so an element with no separator does not describe a
     // merge.
     kMissingSeparator,
+    // An element with more than one 0x20. The pinned invariant is that a
+    // piece contains no 0x20 (a space inside a piece is written as the
+    // replacement character), so an element with a second separator is not a
+    // merge the pinned encoding describes — even when both halves happen to
+    // resolve to vocabulary entries. Refused, not re-split.
+    kMultipleSeparators,
     // An element whose split at the first 0x20 leaves an empty piece on either
     // side: a leading separator (" h"), a trailing one ("h "), or a lone one
     // (" "). The merge must name two pieces, and neither side may be empty.

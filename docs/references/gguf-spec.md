@@ -218,13 +218,13 @@ encoding `gguf-spec-merges-element` below (element = two vocabulary pieces joine
 by a single 0x20, array order = precedence, lowest-rank applicable pair applied
 to a fixpoint) and, when every element resolves, the table is retained for the
 merge application; a table that fails any element is refused fail-closed. Shape
-malformations (not a string, empty, lacking a separator, empty piece) report
-`OKK-TKN-MALFORMED`; a well-formed table the loader refuses to apply (a piece
-that does not resolve to exactly one vocabulary entry, a duplicated pair, a
-result typed `control` or `unused`) reports `OKK-TKN-MERGE-DEPENDENT`. Neither
-refusal is repaired or truncated — a truncated table would load a vocabulary the
-file does not describe. `added_tokens` is the
-reference's mechanism for tokens outside `tokens`, which the loader cannot express
+malformations (not a string, empty, lacking a separator, carrying more than one
+separator, empty piece) report `OKK-TKN-MALFORMED`; a well-formed table the
+loader refuses to apply (a piece that does not resolve to exactly one vocabulary
+entry, a duplicated pair, a result typed `control` or `unused`) reports
+`OKK-TKN-MERGE-DEPENDENT`. Neither refusal is repaired or truncated — a
+truncated table would load a vocabulary the file does not describe.
+`added_tokens` is the reference's mechanism for tokens outside `tokens`, which the loader cannot express
 at all, so it is refused for the same reason and under `OKK-TKN-UNSUPPORTED`: that
 is a capability gap in okaki, not a bad file.
 
