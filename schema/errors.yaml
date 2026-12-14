@@ -208,8 +208,8 @@ errors:
   - code: OKK-TKN-MERGE-DEPENDENT
     severity: error
     component: TKN
-    explanation: "The model's vocabulary depends on `tokenizer.ggml.merges`, and okaki has no merge application to run."
-    remediation: "Load a model whose embedded vocabulary is atomic, or wait for merge support; okaki never tokenizes with an approximated merge order."
+    explanation: "The model carries a `tokenizer.ggml.merges` table that failed the load-time validation pinned in design §16 OD-10: a piece that does not resolve to exactly one vocabulary entry, a duplicated merge pair, or a merge result whose token type is `control` or `unused`."
+    remediation: "Re-acquire the model or pick one whose merge table validates under the pinned element encoding; okaki never tokenizes with an approximated merge order or an ambiguous table."
     kb: OKK-KB-0019
     http: 422
     runbook: docs/runbooks/tokenizer-rejected.md
@@ -228,12 +228,12 @@ errors:
   - code: OKK-TKN-MALFORMED
     severity: error
     component: TKN
-    explanation: "The model's tokenizer metadata is missing or internally inconsistent (no vocabulary, scores or token types that do not line up with it, a token type outside the format's set, or a special token id past the end of the vocabulary)."
+    explanation: "The model's tokenizer metadata is missing or internally inconsistent (no vocabulary, scores or token types that do not line up with it, a token type outside the format's set, a special token id past the end of the vocabulary, or a `tokenizer.ggml.merges` element whose shape is invalid: not a string, empty, or with an empty piece)."
     remediation: "Discard the file and re-acquire it from the publisher; tokenizer metadata that does not line up is never repaired or guessed in place."
     kb: OKK-KB-0021
     http: 422
     runbook: docs/runbooks/tokenizer-rejected.md
-    requirement: "RT-MOD-006/011 (design §7.3)"
+    requirement: "RT-MOD-006/011, OD-10 (design §7.3)"
 
   - code: OKK-TPL-FAMILY-UNSUPPORTED
     severity: error

@@ -11,9 +11,9 @@ instance returns HTTP 422 with one of:
 
 | Code | Meaning |
 |---|---|
-| `OKK-TKN-MERGE-DEPENDENT` | The model carries `tokenizer.ggml.merges`, so its vocabulary is only defined once merge pairs are applied. Okaki has no merge application, so the vocabulary it would read is not the model's vocabulary. |
+| `OKK-TKN-MERGE-DEPENDENT` | The model carries a `tokenizer.ggml.merges` table that failed the load-time validation pinned in design §16 OD-10: a piece that does not resolve to exactly one vocabulary entry, a duplicated merge pair, or a merge result whose token type is `control` or `unused`. Okaki refuses the table rather than guessing how to apply it. |
 | `OKK-TKN-UNSUPPORTED` | The model declares tokenizer metadata okaki does not implement — `tokenizer.ggml.added_tokens` entries that sit outside the embedded vocabulary, or a `tokenizer.ggml.pre` pre-tokenizer outside the bounded subset documented in design §7.3 (§16 OD-11). |
-| `OKK-TKN-MALFORMED` | The tokenizer metadata is missing or does not line up with itself: no `tokenizer.ggml.tokens`, `scores` or `token_type` whose length differs from the vocabulary, a token type outside the format's set, or a special token id past the end of the vocabulary. |
+| `OKK-TKN-MALFORMED` | The tokenizer metadata is missing or does not line up with itself: no `tokenizer.ggml.tokens`, `scores` or `token_type` whose length differs from the vocabulary, a token type outside the format's set, a special token id past the end of the vocabulary, or a `tokenizer.ggml.merges` element whose shape is invalid (not a string, empty, or with an empty piece). |
 
 No model instance is created and no chat is served. Tokenisation happens once
 at load and is never re-derived per request, so the same file always produces
@@ -33,8 +33,13 @@ degrades with no error anywhere (design §7.3).
 
 So okaki loads only a tokenizer it can run exactly, and refuses the rest:
 
-- `merges` present → the vocabulary depends on merge application, which is not
-  implemented (OD-10). Refused rather than approximated.
+- `merges` table present but rejected by the OD-10 validation → refused rather
+  than approximated. The element form itself (two vocabulary strings joined by
+  one ASCII space, applied iteratively lowest-index-first) is pinned as a
+  de-facto observation, `gguf-spec-merges-element` in
+  `docs/references/gguf-spec.md` (§16 OD-10); a table whose elements are
+  ambiguous, duplicated, or resolve to control/unused tokens is not a table
+  okaki can apply exactly.
 - `added_tokens` present → the model added tokens after training that are not
   recoverable from the embedded vocabulary. Refused as unsupported.
 - `tokenizer.ggml.pre` outside the bounded pre-tokenizer subset → okaki cannot
@@ -51,8 +56,8 @@ declares, not on a list of family names it recognises, so a new or renamed
 family is refused by a missing capability rather than by an allowlist entry
 somebody forgot to add.
 
-There is no flag that loads a merge-dependent vocabulary. Adding one would
-defeat the control.
+There is no flag that loads a merge table which failed validation. Adding one
+would defeat the control.
 
 ## Procedure
 
@@ -71,15 +76,20 @@ defeat the control.
    okakictl models inspect <model> --metadata | grep tokenizer
    ```
 
-3. For `OKK-TKN-MERGE-DEPENDENT`, the model needs a merge implementation that
-   does not exist yet. The options are:
+3. For `OKK-TKN-MERGE-DEPENDENT`, inspect the model's merge table against the
+   pinned element encoding (`gguf-spec-merges-element` in
+   `docs/references/gguf-spec.md`, design §16 OD-10): duplicated pairs, pieces
+   that are not exact `tokenizer.ggml.tokens` entries, and merges that would
+   produce `control`/`unused` tokens are the usual causes. The options are:
 
-   - **Pick a model whose vocabulary is atomic.** Small and vocab-only models
-     are the reliable case; most SentencePiece and BPE models ship `merges`.
-   - **Wait for merge support.** It is tracked as its own unit of work behind
-     the merge-ordering decision (OD-10). Do not hand-edit the file to drop
-     `merges`: that produces a file that loads and mis-tokenizes, which is
-     strictly worse than this rejection.
+   - **Re-acquire the model as published**, or pick one whose merge table
+     validates; a rejected table usually means the conversion, not the source,
+     is at fault.
+   - **Escalate** if the table is plainly well-formed under the pinned encoding
+     and okaki still refuses it — that is a validation-gate defect (see below).
+     Do not hand-edit the file to drop or repair `merges`: a hand-edited file
+     either mis-tokenizes or no longer matches the weights, both strictly worse
+     than this rejection.
 
 4. For `OKK-TKN-UNSUPPORTED` with added tokens, the model extended its
    vocabulary after training. Re-acquire the model as published, or choose one
@@ -119,6 +129,9 @@ Escalate to the engine owner with a diagnostic bundle when:
 - a model whose `tokenizer.ggml.pre` is plainly within the documented subset
   is rejected with `OKK-TKN-UNSUPPORTED` (a pre-tokenizer gate defect, and a
   blocking bug against RT-MOD-006/011);
+- a model whose `tokenizer.ggml.merges` table is plainly well-formed under the
+  pinned element encoding is rejected with `OKK-TKN-MERGE-DEPENDENT` (a
+  merge-validation gate defect, and a blocking bug against RT-MOD-006/011);
 - the same file alternates between accepted and rejected, which would mean the
   vocabulary is not being read deterministically;
 - a model is rejected because a special token id sits one past the end of the

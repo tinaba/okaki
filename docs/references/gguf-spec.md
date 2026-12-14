@@ -215,7 +215,12 @@ alphabet. okaki can reproduce only the first exactly, so a non-empty `merges` is
 refused with `OKK-TKN-MERGE-DEPENDENT` instead of being truncated — truncation
 would load a vocabulary the file does not describe. An *empty* `merges` is
 accepted, because it carries no capability the atomic loader lacks; the gate is on
-what the array says, not on the key being present. `added_tokens` is the
+what the array says, not on the key being present. Since §16 OD-10 (option B,
+owner decision 2026-12-13) pinned the de-facto element encoding
+(`gguf-spec-merges-element` below), `OKK-TKN-MERGE-DEPENDENT` narrows to
+"merge table present but rejected by that validation" and the merge-agnostic
+refusal above describes the loader as it ships until the merge application
+(#160 / PR-025b slice) lands; that change updates this paragraph in the same PR. `added_tokens` is the
 reference's mechanism for tokens outside `tokens`, which the loader cannot express
 at all, so it is refused for the same reason and under `OKK-TKN-UNSUPPORTED`: that
 is a capability gap in okaki, not a bad file.
@@ -271,7 +276,8 @@ identifiers_copied_reason: >-
 document_text_copied: false
 related_decisions:
   - PR-025b tokenizer load (M3)
-  - OD-10 merge-pair encoding, unresolved (docs/design.md §16)
+  - OD-10 merge-pair encoding, resolved option B (docs/design.md §16); the
+    de-facto element form is recorded separately in `gguf-spec-merges-element`
   - gguf-spec-metadata-keys above, which already records the summary-side subset
 reviewer: PSE (M3 review)
 ```
@@ -320,11 +326,16 @@ blob, or whether the table is ordered by merge precedence. Every one of those is
 needed to apply a merge, and none is answerable from this document. Guessing any
 of them would produce a tokenizer that silently mis-tokenizes, which is the
 failure mode REF-002/REF-003 and the no-guessing rule exist to prevent. The gap
-is raised as an open decision rather than resolved in code.
+is raised as an open decision rather than resolved in code. It was: §16 OD-10
+resolved it (option B, owner decision 2026-12-13) by pinning the de-facto
+element form as a separately sourced observation, `gguf-spec-merges-element`
+below — that record, not this one, is what the merge loader cites.
 
 **What is deliberately not pinned.** No allowlist is recorded for
 `tokenizer.ggml.model`, for `tokenizer.ggml.token_type`, or for the special-token
-roles, and no element encoding is inferred for `tokenizer.ggml.merges`. The
+roles, and this record infers no element encoding for `tokenizer.ggml.merges` —
+that gap is filled by the separately sourced `gguf-spec-merges-element` record
+below, not by inference from this document. The
 summary-side record above (`gguf-spec-metadata-keys`) already explains why an
 unlisted identifier is reported rather than refused; the same reasoning applies
 here with more force, because the reference disclaims standardization for this
@@ -335,3 +346,68 @@ upstream revision, never by test, because REF-002/REF-003 bar vendoring the
 upstream document to diff against it. A new key, a changed type, a new parity
 invariant, or a documented merge encoding becomes a loader change only once this
 record says so.
+
+## Observed de-facto `tokenizer.ggml.merges` element encoding (merge-element observation record)
+
+The record above deliberately left the merge element undefined, and §16 OD-10
+resolved that gap (option B, owner decision 2026-12-13) by pinning the form the
+GGUF ecosystem has converged on. The pinned reference still does not define the
+element, so this record pins it as a **de-facto observation from the named
+sources below, not as a specification** — it is okaki's own derived record, and
+it follows the same refresh rule: re-derived by review at a new revision, never
+by test.
+
+```yaml
+observation_id: gguf-spec-merges-element
+derived_from: gguf-spec
+canonical_url: https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+observed_revision: de-facto sources below as observed 2026-12-13; the derived gguf.md text remains at bb877c0
+observed_at: 2026-12-13
+observed_materials:
+  - https://github.com/ggml-org/llama.cpp/blob/master/src/llama-vocab.cpp
+  - https://github.com/ggml-org/llama.cpp/blob/master/gguf-py/gguf/vocab.py
+  - https://github.com/huggingface/tokenizers/blob/main/docs/source-doc-builder/guides/tokenizer-json.mdx
+  - https://github.com/openai/gpt-2/blob/master/src/encoder.py
+code_copied: false
+identifiers_copied: true
+identifiers_copied_reason: >-
+  The separator byte, the pair order, and the precedence order are wire-format
+  facts a writer emits byte for byte; a paraphrase would make the record
+  unusable. No upstream prose is reproduced.
+document_text_copied: false
+related_decisions:
+  - "OD-10 merge-pair encoding, resolved option B (docs/design.md §16, issue #157)"
+  - "gguf-spec-tokenizer above, which deliberately leaves the element open"
+reviewer: owner (decision on issue #157, 2026-12-13)
+```
+
+**Observed element form.** Each element is one string: two pieces exactly as
+they appear in `tokenizer.ggml.tokens`, joined by exactly one ASCII space
+(0x20). The GGUF writer emits a merge by joining the two pieces with a single
+space, and the Hugging Face `tokenizer.json` converter reads the 1.0 `"a b"`
+string form into the 2.0 two-element pair form with the same single-space
+split, so the two ecosystems round-trip through this shape. The first 0x20 is
+the separator: writers preserve the invariant that a piece contains no 0x20 — a
+space *inside* a piece is written as the replacement character (`Ġ`, U+0120),
+not a raw space — and readers split at the first space with no unescaping,
+trimming, or other normalisation.
+
+**Observed precedence and application.** Array order is merge precedence:
+index 0 is the highest precedence. The canonical algorithm — the GPT-2 encoder
+and the BPE readers for GGUF alike — applies the lowest-rank applicable
+adjacent pair repeatedly until no rule fires, never across pre-token boundaries.
+
+**What remains okaki's own policy, not an observation.** The reference dictates
+none of the following, and §16 OD-10 chose them for okaki: a table with a
+duplicated pair or a piece that resolves to zero or to several vocabulary
+entries is refused, not repaired; a merge whose result carries
+`tokenizer.ggml.token_type` `control` or `unused` is refused at load; a
+residual piece with no vocabulary entry fails the encode with no byte-split
+fallback; and token ids are a pure function of the file bytes and the
+algorithm, with no hash-order, locale, or clock dependence.
+
+**Refresh rule.** As for the records above: re-derived by review, never by
+test, because REF-002/REF-003 bar vendoring the upstream sources to diff
+against them. If a de-facto source changes the element form, the precedence
+rule, or the application order, this record is updated first and the loader
+follows in a separate change — never the other way round.
