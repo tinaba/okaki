@@ -2,7 +2,7 @@
 
 #include <mutex>
 
-#if defined(_WIN32)
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -36,7 +36,7 @@ using DeviceGetPowerUsageFn = int (*)(NvmlDevice, unsigned*);
 using DeviceGetComputeCapabilityFn = int (*)(NvmlDevice, int*, int*);
 
 void* load_library(const char* name) {
-#if defined(_WIN32)
+#ifdef _WIN32
     return reinterpret_cast<void*>(::LoadLibraryA(name));
 #else
     return ::dlopen(name, RTLD_LAZY);
@@ -44,7 +44,7 @@ void* load_library(const char* name) {
 }
 
 void* load_symbol(void* library, const char* name) {
-#if defined(_WIN32)
+#ifdef _WIN32
     return reinterpret_cast<void*>(::GetProcAddress(
         reinterpret_cast<HMODULE>(library), name));
 #else
@@ -87,7 +87,7 @@ struct NvmlRuntime {
 
     void attempt_load() {
         library = load_library(
-#if defined(_WIN32)
+#ifdef _WIN32
             "nvml.dll"
 #else
             "libnvidia-ml.so.1"

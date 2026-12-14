@@ -83,7 +83,7 @@ void stdin_reader(StdinBootstrap* bootstrap) {
 }
 
 std::string operating_system_id() {
-#if defined(_WIN32)
+#ifdef _WIN32
     // Matches the operating_system vocabulary in schema/compatibility.yaml.
     return "Windows 11 x64";
 #elif defined(__APPLE__)

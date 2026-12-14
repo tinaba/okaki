@@ -168,7 +168,7 @@ int command_gguf(int argc, char** argv) {
 // vector file cannot drive the harness itself off any ceiling: nesting depth,
 // total input size, and string length are all checked while parsing.
 constexpr std::size_t kMaxJsonDepth = 32;
-constexpr std::size_t kMaxJsonBytes = 1024 * 1024;
+constexpr std::size_t kMaxJsonBytes = std::size_t{1024} * 1024;
 constexpr std::uint32_t kMaxJsonChar = 0x10FFFFu;
 
 class JsonError : public std::exception {
