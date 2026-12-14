@@ -26,6 +26,7 @@ pub const OKK_TPL_MALFORMED: &str = "OKK-TPL-MALFORMED";
 pub const OKK_TKN_MERGE_DEPENDENT: &str = "OKK-TKN-MERGE-DEPENDENT";
 pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
+pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -50,6 +51,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_MERGE_DEPENDENT,
     OKK_TKN_UNSUPPORTED,
     OKK_TKN_MALFORMED,
+    OKK_TPL_FAMILY_UNSUPPORTED,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -263,5 +265,15 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0021",
         http: 422,
         runbook: "docs/runbooks/tokenizer-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-TPL-FAMILY-UNSUPPORTED",
+        severity: "error",
+        component: "TPL",
+        explanation: "The model's chat-template family (`general.architecture`) is not listed as supported in schema/templates/support-matrix.yaml, so okaki has no sampled evidence that the family's templates stay within the documented subset.",
+        remediation: "Pick a model whose family the support matrix lists as supported, or wait for the family's template sampling (issue #105) to land; okaki never registers a template from an unsampled family and no runtime flag admits one.",
+        kb: "OKK-KB-0022",
+        http: 422,
+        runbook: "docs/runbooks/chat-template-rejected.md",
     },
 ];

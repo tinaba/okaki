@@ -234,3 +234,13 @@ errors:
     http: 422
     runbook: docs/runbooks/tokenizer-rejected.md
     requirement: "RT-MOD-006/011 (design §7.3)"
+
+  - code: OKK-TPL-FAMILY-UNSUPPORTED
+    severity: error
+    component: TPL
+    explanation: "The model's chat-template family (`general.architecture`) is not listed as supported in schema/templates/support-matrix.yaml, so okaki has no sampled evidence that the family's templates stay within the documented subset."
+    remediation: "Pick a model whose family the support matrix lists as supported, or wait for the family's template sampling (issue #105) to land; okaki never registers a template from an unsampled family and no runtime flag admits one."
+    kb: OKK-KB-0022
+    http: 422
+    runbook: docs/runbooks/chat-template-rejected.md
+    requirement: "TF-02, RT-ADM-002 (design §7.3)"
