@@ -13,7 +13,7 @@ instance returns HTTP 422 with one of:
 |---|---|
 | `OKK-TKN-MERGE-DEPENDENT` | The model carries a `tokenizer.ggml.merges` table that failed the load-time validation pinned in design §16 OD-10: a piece that does not resolve to exactly one vocabulary entry, a duplicated merge pair, or a merge result whose token type is `control` or `unused`. Okaki refuses the table rather than guessing how to apply it. |
 | `OKK-TKN-UNSUPPORTED` | The model declares tokenizer metadata okaki does not implement — `tokenizer.ggml.added_tokens` entries that sit outside the embedded vocabulary, or a `tokenizer.ggml.pre` pre-tokenizer outside the bounded subset documented in design §7.3 (§16 OD-11). |
-| `OKK-TKN-MALFORMED` | The tokenizer metadata is missing or does not line up with itself: no `tokenizer.ggml.tokens`, `scores` or `token_type` whose length differs from the vocabulary, a token type outside the format's set, a special token id past the end of the vocabulary, or a `tokenizer.ggml.merges` element whose shape is invalid (not a string, empty, or with an empty piece). |
+| `OKK-TKN-MALFORMED` | The tokenizer metadata is missing or does not line up with itself: no `tokenizer.ggml.tokens`, `scores` or `token_type` whose length differs from the vocabulary, a token type outside the format's set, a special token id past the end of the vocabulary, or a `tokenizer.ggml.merges` element whose shape is invalid (not a string, empty, lacking a separator, carrying more than one separator, or with an empty piece). |
 
 No model instance is created and no chat is served. Tokenisation happens once
 at load and is never re-derived per request, so the same file always produces

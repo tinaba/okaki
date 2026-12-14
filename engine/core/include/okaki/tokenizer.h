@@ -1,18 +1,21 @@
-// Tokenizer vocabulary load (PR-025b, REF-008 and RT-MOD-006/011, design §7.3).
+// Tokenizer vocabulary load (PR-025b/025c, REF-008 and RT-MOD-006/011,
+// design §7.3).
 //
 // Turns an already-parsed metadata block into the embedded vocabulary the engine
-// loads a model with. This is the *merge-agnostic* half of the tokenizer load:
-// it decides whether the file describes a vocabulary okaki can reproduce exactly,
-// and refuses the file when it does not. It does not tokenize anything — applying
-// merges is a separate unit of work behind the merge-ordering decision (OD-10),
-// and the pre-tokenizer and encode/decode surfaces follow it.
+// loads a model with. This decides whether the file describes a vocabulary okaki
+// can reproduce exactly, and refuses the file when it does not — including a
+// `tokenizer.ggml.merges` table the vocabulary is only defined once applied,
+// which since OD-10 (design §16) is validated and retained as a `BpeMergeTable`
+// rather than refused outright. It does not tokenize anything: the
+// pre-tokenizer and the encode/decode surfaces follow this load.
 //
 // The rule that governs every check here is the same one the chat-template gate
 // follows: **never approximate a tokenizer**. A BPE vocabulary read without its
 // merge table is not a slightly worse tokenizer, it is a different one — every
 // merge pair is silently dropped, words split into fragments, and the model's
 // output degrades with no error anywhere. So a file whose vocabulary depends on
-// `tokenizer.ggml.merges` is refused, not read.
+// `tokenizer.ggml.merges` is read only when the table is present and OD-10
+// validates it exactly, and is refused when it is not.
 //
 // `tokenizer.ggml.model` is reported verbatim and never pinned, for the reason
 // `okaki/gguf_metadata.h` records: a family allowlist would refuse a valid new
@@ -21,14 +24,17 @@
 // line up with itself — so an unlisted family is refused by a missing capability
 // rather than by a forgotten allowlist entry.
 //
-// Allocates nothing and reads nothing: every view borrows the input buffer and
-// the caller's `GgufValueStore`, which must outlive the result.
+// The load itself allocates nothing and reads nothing: every view borrows the
+// input buffer and the caller's `GgufValueStore`, which must outlive the result.
+// A validated merge table is the one retained product, and it borrows those same
+// buffers (`okaki/bpe_merges.h`).
 #pragma once
 
 #include <cstdint>
 #include <span>
 #include <string_view>
 
+#include "okaki/bpe_merges.h"
 #include "okaki/gguf_metadata.h"  // FieldPresence
 #include "okaki/gguf_reader.h"
 
@@ -45,8 +51,12 @@ enum class TokenizerStatus : std::uint8_t {
     // No `tokenizer.ggml.tokens`, or a vocabulary with no entries. Okaki has no
     // tokenizer of its own to fall back on, so there is nothing to load.
     kMissingVocabulary,
-    // `tokenizer.ggml.merges` declares at least one merge. The vocabulary is only
-    // defined once those pairs are applied, which okaki does not do.
+    // `tokenizer.ggml.merges` is present and well-formed, but the table it
+    // declares is one okaki refuses to apply: a piece that does not resolve to
+    // exactly one vocabulary entry, the same pair at two ranks, or a merge
+    // result whose type is reserved (OD-10, design §16). The number keeps its
+    // registry mapping even though the meaning has narrowed from "merges
+    // present" to "merge table refused" (#157 Q2).
     kMergeDependent,
     // `tokenizer.ggml.added_tokens` declares at least one token added after
     // training. Those tokens are not recoverable from the embedded vocabulary.
@@ -63,6 +73,11 @@ enum class TokenizerStatus : std::uint8_t {
     kSpecialTokenOutOfRange,
     // One of the keys this module reads appears more than once.
     kDuplicateMetadataKey,
+    // A `tokenizer.ggml.merges` element lacks the string shape the pinned
+    // observation describes: not a string, empty, without the 0x20 separator,
+    // or with an empty piece on either side of the separator. A bad file,
+    // discarded and re-acquired, never repaired.
+    kMalformedMergeElement,
 };
 
 // The embedded vocabulary, as far as this load goes. Every borrowed view points
@@ -140,12 +155,21 @@ constexpr std::int32_t kByte = 6;
 // `out` is overwritten in full either way, so a rejected call leaves an empty,
 // consistent vocabulary behind rather than a partially updated one.
 //
+// `out_merges`, when non-null, receives the validated merge table: on success it
+// holds the file's `tokenizer.ggml.merges` (cleared when the file omits the key
+// or declares it empty, which the format defines as the atomic vocabulary), and
+// on rejection it is cleared. The table borrows the same buffer and
+// `GgufValueStore` the vocabulary does, so those must outlive it.
+//
 // Both a merge-free and an added-token-free file with a self-consistent
-// vocabulary succeed, whatever `tokenizer.ggml.model` says. Absence of
+// vocabulary succeed, whatever `tokenizer.ggml.model` says. A non-empty merge
+// table succeeds when OD-10 validation accepts it, and reports
+// `kMalformedMergeElement` or `kMergeDependent` when it does not. Absence of
 // `scores` or `token_type` succeeds; both, when present, must be exactly as long
 // as the vocabulary.
 TokenizerStatus load_tokenizer(std::span<const GgufMetadataEntry> entries,
-                               TokenizerVocabulary& out) noexcept;
+                               TokenizerVocabulary& out,
+                               BpeMergeTable* out_merges = nullptr) noexcept;
 
 // A stable, log-safe name for `status`, or `nullptr` for an unrecognised value.
 const char* tokenizer_status_name(TokenizerStatus status) noexcept;

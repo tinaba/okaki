@@ -228,7 +228,7 @@ errors:
   - code: OKK-TKN-MALFORMED
     severity: error
     component: TKN
-    explanation: "The model's tokenizer metadata is missing or internally inconsistent (no vocabulary, scores or token types that do not line up with it, a token type outside the format's set, a special token id past the end of the vocabulary, or a `tokenizer.ggml.merges` element whose shape is invalid: not a string, empty, or with an empty piece)."
+    explanation: "The model's tokenizer metadata is missing or internally inconsistent (no vocabulary, scores or token types that do not line up with it, a token type outside the format's set, a special token id past the end of the vocabulary, or a `tokenizer.ggml.merges` element whose shape is invalid: not a string, empty, lacking a separator, carrying more than one separator, or with an empty piece)."
     remediation: "Discard the file and re-acquire it from the publisher; tokenizer metadata that does not line up is never repaired or guessed in place."
     kb: OKK-KB-0021
     http: 422
