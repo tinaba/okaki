@@ -5,6 +5,7 @@ add_library(okaki_core STATIC
   src/gguf_tensor_table.cpp
   src/gguf_metadata.cpp
   src/tokenizer.cpp
+  src/bpe_merges.cpp
   src/chat_template_parse.cpp
   src/chat_template_render.cpp
   src/sha256.cpp)
@@ -41,6 +42,10 @@ add_test(NAME gguf_metadata_test COMMAND gguf_metadata_test)
 add_executable(tokenizer_test tests/tokenizer_test.cpp)
 target_link_libraries(tokenizer_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME tokenizer_test COMMAND tokenizer_test)
+
+add_executable(bpe_merges_test tests/bpe_merges_test.cpp)
+target_link_libraries(bpe_merges_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME bpe_merges_test COMMAND bpe_merges_test)
 
 add_executable(chat_template_parse_test tests/chat_template_parse_test.cpp)
 target_link_libraries(chat_template_parse_test PRIVATE okaki_core okaki_test_support)

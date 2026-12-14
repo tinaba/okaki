@@ -200,7 +200,7 @@ two tables above: `GgufModelSummary` is a planning input, this is the tokenizer'
 | `tokenizer.ggml.tokens` | array[string] | the vocabulary itself, borrowed from the file, never copied |
 | `tokenizer.ggml.scores` | array[float32] or array[float64] | the scores, only when their length equals the vocabulary's |
 | `tokenizer.ggml.token_type` | array[int32] | the types, only when their length equals the vocabulary's and every value is one the reference enumerates |
-| `tokenizer.ggml.merges` | array[string] | accepted only when empty (see below) |
+| `tokenizer.ggml.merges` | array[string] | validated element by element under `gguf-spec-merges-element`; a table that validates is retained (see below) |
 | `tokenizer.ggml.added_tokens` | array[string] | accepted only when empty (see below) |
 | `tokenizer.ggml.unknown_token_id`, `.separator_token_id`, `.padding_token_id` | uint32 | the raw integer; `.bos_token_id` and `.eos_token_id` are range-checked here but reported by the summary, which owns them |
 
@@ -208,19 +208,22 @@ A vocabulary that is absent, or present but empty, is refused rather than defaul
 there is nothing to encode with, and inventing one would be the silent degradation
 the loader exists to prevent.
 
-**Why `merges` and `added_tokens` are refused on their entries.** The reference
-defines an empty `merges` as the *atomic* vocabulary and a non-empty one as a
-pair-merge vocabulary that reproduces `tokens` by repeatedly merging a base
-alphabet. okaki can reproduce only the first exactly, so a non-empty `merges` is
-refused with `OKK-TKN-MERGE-DEPENDENT` instead of being truncated — truncation
-would load a vocabulary the file does not describe. An *empty* `merges` is
-accepted, because it carries no capability the atomic loader lacks; the gate is on
-what the array says, not on the key being present. Since §16 OD-10 (option B,
-owner decision 2026-12-13) pinned the de-facto element encoding
-(`gguf-spec-merges-element` below), `OKK-TKN-MERGE-DEPENDENT` narrows to
-"merge table present but rejected by that validation" and the merge-agnostic
-refusal above describes the loader as it ships until the merge application
-(#160 / PR-025b slice) lands; that change updates this paragraph in the same PR. `added_tokens` is the
+**How `merges` and `added_tokens` are judged.** The reference defines an empty
+`merges` as the *atomic* vocabulary and a non-empty one as a pair-merge
+vocabulary that reproduces `tokens` by repeatedly merging a base alphabet. An
+*empty* `merges` is accepted as the atomic vocabulary — it carries no capability
+the atomic loader lacks; the gate is on what the array says, not on the key being
+present. A *non-empty* `merges` is validated element by element under the pinned
+encoding `gguf-spec-merges-element` below (element = two vocabulary pieces joined
+by a single 0x20, array order = precedence, lowest-rank applicable pair applied
+to a fixpoint) and, when every element resolves, the table is retained for the
+merge application; a table that fails any element is refused fail-closed. Shape
+malformations (not a string, empty, lacking a separator, empty piece) report
+`OKK-TKN-MALFORMED`; a well-formed table the loader refuses to apply (a piece
+that does not resolve to exactly one vocabulary entry, a duplicated pair, a
+result typed `control` or `unused`) reports `OKK-TKN-MERGE-DEPENDENT`. Neither
+refusal is repaired or truncated — a truncated table would load a vocabulary the
+file does not describe. `added_tokens` is the
 reference's mechanism for tokens outside `tokens`, which the loader cannot express
 at all, so it is refused for the same reason and under `OKK-TKN-UNSUPPORTED`: that
 is a capability gap in okaki, not a bad file.

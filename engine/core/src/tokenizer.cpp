@@ -1,9 +1,12 @@
 // Tokenizer vocabulary load — see include/okaki/tokenizer.h for the contract.
 #include "okaki/tokenizer.h"
 
+#include "okaki/bpe_merges.h"
+
 #include <cstddef>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace okaki::loader {
 namespace {
@@ -156,6 +159,33 @@ FieldPresence take_tokenizer_array(const GgufValue& value, ArrayKind kind,
     return FieldPresence::kPresent;
 }
 
+// Maps a refused merge-table load onto the tokenizer status to report. The
+// shape group is a bad file — `kMalformedMergeElement` — and the semantic group
+// is the vocabulary-okaki-refuses-to-apply judgment `kMergeDependent` carries
+// (#157 Q2, OD-10). The first three cases are unreachable through this load,
+// which judges duplicate keys, element types, and array lengths before the
+// table runs; they are mapped for completeness so every status has an answer.
+TokenizerStatus merge_rejection_status(BpeMergeStatus status) noexcept {
+    switch (status) {
+        case BpeMergeStatus::kUnexpectedType:
+        case BpeMergeStatus::kEmptyElement:
+        case BpeMergeStatus::kMissingSeparator:
+        case BpeMergeStatus::kEmptyPiece:
+        case BpeMergeStatus::kTokenTypeMismatch:
+        case BpeMergeStatus::kDuplicateMetadataKey:
+            return TokenizerStatus::kMalformedMergeElement;
+        case BpeMergeStatus::kUnresolvablePiece:
+        case BpeMergeStatus::kDuplicatePair:
+        case BpeMergeStatus::kReservedResultType:
+            return TokenizerStatus::kMergeDependent;
+        case BpeMergeStatus::kOk:
+            break;
+    }
+    // Unreachable: `kOk` never reaches here. Reported as the narrower of the
+    // two codes so a future misuse cannot silently widen what the load accepts.
+    return TokenizerStatus::kMalformedMergeElement;
+}
+
 // One `token_type` entry: an integer in the closed set the format enumerates.
 bool is_known_token_type(const GgufValue& value) noexcept {
     if (!tokenizer_value_is_integer(value.type) || tokenizer_negative_integer(value)) {
@@ -167,21 +197,22 @@ bool is_known_token_type(const GgufValue& value) noexcept {
 }
 
 // What the first pass collected. Kept apart from `TokenizerVocabulary` because
-// the merge and added-token counts are *judged* here and never handed on: on
-// success they are always zero, so carrying them would only invite a caller to
-// branch on a number that cannot vary.
+// the merge elements are judged against the vocabulary here (OD-10) and handed
+// on only inside a validated `BpeMergeTable`, and the added-token count is
+// judged here and never handed on at all: on success it is always zero, so
+// carrying it would only invite a caller to branch on a number that cannot vary.
 //
 // Grouped by width, for the same reason `TokenizerVocabulary` is: pairing each
 // value with its own presence flag leaves a padding run after every pair, and
 // the engine's clang-tidy gate treats excess padding as an error.
 struct TokenizerLoad {
     // --- 8-byte members ---
-    std::uint64_t merge_count = 0;
     std::uint64_t added_token_count = 0;
     std::string_view tokenizer_model;
     std::span<const GgufValue> tokens;
     std::span<const GgufValue> scores;
     std::span<const GgufValue> token_types;
+    std::span<const GgufValue> merge_elements;
 
     // --- 4-byte members ---
     std::uint32_t bos_token_id = 0;
@@ -229,15 +260,14 @@ void apply_tokenizer_slot(TokenizerKeySlot slot, const GgufValue& value,
             load.token_types_presence =
                 take_tokenizer_array(value, ArrayKind::kInteger, load.token_types);
             break;
-        // Merges and added tokens are counted rather than retained: both are
-        // judged here and never handed on, and a discarded span must not land in
-        // a field the vocabulary also uses.
-        case TokenizerKeySlot::kMerges: {
-            std::span<const GgufValue> discarded;
-            load.merge_presence = take_tokenizer_array(value, ArrayKind::kString, discarded);
-            load.merge_count = discarded.size();
+        // Merges are retained as parsed elements: `load_tokenizer` validates
+        // them against the vocabulary (OD-10) and hands the accepted table on.
+        // Added tokens are counted rather than retained: the count is judged
+        // here and never handed on.
+        case TokenizerKeySlot::kMerges:
+            load.merge_presence =
+                take_tokenizer_array(value, ArrayKind::kString, load.merge_elements);
             break;
-        }
         case TokenizerKeySlot::kAddedTokens: {
             std::span<const GgufValue> discarded;
             load.added_token_presence = take_tokenizer_array(value, ArrayKind::kString, discarded);
@@ -268,7 +298,8 @@ void apply_tokenizer_slot(TokenizerKeySlot slot, const GgufValue& value,
 }  // namespace
 
 TokenizerStatus load_tokenizer(std::span<const GgufMetadataEntry> entries,
-                               TokenizerVocabulary& out) noexcept {
+                               TokenizerVocabulary& out,
+                               BpeMergeTable* out_merges) noexcept {
     TokenizerLoad load;
     std::uint64_t seen = 0;
     bool duplicate = false;
@@ -333,13 +364,10 @@ TokenizerStatus load_tokenizer(std::span<const GgufMetadataEntry> entries,
     }
     const std::uint64_t vocabulary_size = load.tokens.size();
 
-    // `merges` and `added_tokens` are refused on their *entries*, not on their
-    // presence: the format defines an empty `merges` as the atomic vocabulary, so
-    // an empty array carries no capability this module lacks.
-    if (load.merge_presence == FieldPresence::kPresent && load.merge_count != 0) {
-        out = TokenizerVocabulary{};
-        return TokenizerStatus::kMergeDependent;
-    }
+    // `added_tokens` is refused on its *entries*, not on its presence: those
+    // tokens are not recoverable from the embedded vocabulary, whatever the
+    // array holds. (`merges` is no longer refused here — the table it declares
+    // is judged after the vocabulary and token types it indexes are known.)
     if (load.added_token_presence == FieldPresence::kPresent && load.added_token_count != 0) {
         out = TokenizerVocabulary{};
         return TokenizerStatus::kAddedTokenUnsupported;
@@ -379,6 +407,26 @@ TokenizerStatus load_tokenizer(std::span<const GgufMetadataEntry> entries,
         }
     }
 
+    // The merge table is judged last: it indexes the vocabulary and the token
+    // types by piece, so it runs only once both are known self-consistent. An
+    // absent or empty table is the format's atomic vocabulary and succeeds as
+    // an empty table; a declared one must pass OD-10 validation in full.
+    if (out_merges != nullptr) {
+        out_merges->clear();
+    }
+    if (load.merge_presence == FieldPresence::kPresent && !load.merge_elements.empty()) {
+        BpeMergeTable merges;
+        const BpeMergeStatus merge_status =
+            merges.load(load.merge_elements, load.tokens, load.token_types);
+        if (merge_status != BpeMergeStatus::kOk) {
+            out = TokenizerVocabulary{};
+            return merge_rejection_status(merge_status);
+        }
+        if (out_merges != nullptr) {
+            *out_merges = std::move(merges);
+        }
+    }
+
     out.tokenizer_model = load.tokenizer_model;
     out.tokenizer_model_presence = load.tokenizer_model_presence;
     out.tokens = load.tokens;
@@ -415,6 +463,8 @@ const char* tokenizer_status_name(TokenizerStatus status) noexcept {
             return "special token out of range";
         case TokenizerStatus::kDuplicateMetadataKey:
             return "duplicate metadata key";
+        case TokenizerStatus::kMalformedMergeElement:
+            return "malformed merge element";
     }
     return nullptr;
 }
@@ -424,8 +474,8 @@ const char* tokenizer_status_error_code(TokenizerStatus status) noexcept {
         case TokenizerStatus::kOk:
             return nullptr;
         case TokenizerStatus::kMergeDependent:
-            // The vocabulary exists but is not reproducible without merge
-            // application, which is a capability gap rather than a bad file.
+            // The merge table is well-formed but one okaki refuses to apply
+            // (OD-10): a capability judgment on this table, not a bad file.
             return "OKK-TKN-MERGE-DEPENDENT";
         case TokenizerStatus::kAddedTokenUnsupported:
             return "OKK-TKN-UNSUPPORTED";
@@ -435,6 +485,7 @@ const char* tokenizer_status_error_code(TokenizerStatus status) noexcept {
         case TokenizerStatus::kUnknownTokenType:
         case TokenizerStatus::kSpecialTokenOutOfRange:
         case TokenizerStatus::kDuplicateMetadataKey:
+        case TokenizerStatus::kMalformedMergeElement:
             // Structurally fine to read, but the metadata does not describe one
             // self-consistent tokenizer.
             return "OKK-TKN-MALFORMED";
