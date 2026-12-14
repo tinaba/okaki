@@ -170,6 +170,7 @@ TokenizerStatus merge_rejection_status(BpeMergeStatus status) noexcept {
         case BpeMergeStatus::kUnexpectedType:
         case BpeMergeStatus::kEmptyElement:
         case BpeMergeStatus::kMissingSeparator:
+        case BpeMergeStatus::kMultipleSeparators:
         case BpeMergeStatus::kEmptyPiece:
         case BpeMergeStatus::kTokenTypeMismatch:
         case BpeMergeStatus::kDuplicateMetadataKey:
