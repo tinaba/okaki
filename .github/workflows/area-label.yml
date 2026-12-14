@@ -1,0 +1,110 @@
+# Automated `area:*` labelling from issue-form intake (issue #111;
+# docs/development-plan.md §11.2: every open issue carries exactly one
+# `area:*` and one `type:*` label).
+#
+# GitHub issue forms only apply their static top-level `labels:` list, so the
+# `Area` dropdown answer lands as body text. This workflow reads that answer
+# with scripts/area_label.sh and applies the matching label.
+#
+# Guarantees:
+#   * Idempotent: the label is applied only when the issue carries no `area:*`
+#     label yet; re-editing an issue never duplicates or flips labels, and
+#     `type:*` labels (set by the forms) are never touched.
+#   * No guessing: an Area answer outside the allowlist leaves the issue
+#     unlabelled and posts a single triage request (deduplicated via the HTML
+#     marker below); bodies with no Area section (non-form issues) are silent.
+#   * Fail-open: any script/API error emits `::warning` and exits 0, so a
+#     labelling bug never shows as a red check and issue filing is never
+#     blocked. See scripts/area_label.sh for the verdict codes.
+name: Area label
+
+on:
+  issues:
+    types: [opened, edited]
+
+# `contents: read` is required for actions/checkout once any permissions are
+# declared: omitted permissions default to `none`, which would break the
+# authenticated fetch before the resolver step ever runs.
+permissions:
+  contents: read
+  issues: write
+
+# Serialize runs per issue so overlapping open+edit events cannot race the
+# check-then-write label step (both runs would otherwise see "no area label"
+# and apply conflicting labels). cancel-in-progress: false queues the newer
+# run, which then re-reads the current issue body after the older run lands.
+concurrency:
+  group: area-label-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+  ISSUE: ${{ github.event.issue.number }}
+  # Marker used to deduplicate the triage request across repeated edits.
+  TRIAGE_MARKER: "<!-- okaki-area-label-triage -->"
+
+jobs:
+  area-label:
+    name: Apply area label from form intake
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve area label from the issue body
+        id: resolve
+        run: |
+          # Read the body via the API rather than the event payload: the
+          # `github.event.issue.body` expression can hit context size limits
+          # on long bodies, and the API copy is the current one after edits.
+          if ! body="$(gh issue view "$ISSUE" --repo "$REPO" --json body --jq .body 2>/dev/null)"; then
+            echo "::warning::area-label: could not read issue #${ISSUE} body; skipping (fail-open)."
+            echo "verdict=error" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$body" | bash scripts/area_label.sh
+
+      - name: Apply the label
+        if: steps.resolve.outputs.verdict == 'valid'
+        run: |
+          # Idempotent: skip when any `area:*` label is already present, so a
+          # re-edit cannot duplicate or flip labels (one area per issue, §11.2).
+          if ! current="$(gh issue view "$ISSUE" --repo "$REPO" --json labels --jq '.labels[].name' 2>/dev/null)"; then
+            echo "::warning::area-label: could not read labels of #${ISSUE}; skipping (fail-open)."
+            exit 0
+          fi
+          if printf '%s\n' "$current" | grep -q '^area:'; then
+            echo "Issue #${ISSUE} already carries an area label; leaving labels untouched."
+            exit 0
+          fi
+          label="${{ steps.resolve.outputs.label }}"
+          if gh issue edit "$ISSUE" --repo "$REPO" --add-label "$label"; then
+            echo "Applied '${label}' to #${ISSUE}."
+          else
+            echo "::warning::area-label: gh issue edit failed for #${ISSUE} (${label}); skipping (fail-open)."
+          fi
+
+      - name: Ask for triage on an unallowlisted Area answer
+        if: steps.resolve.outputs.verdict == 'invalid'
+        env:
+          DETAIL: ${{ steps.resolve.outputs.detail }}
+        run: |
+          # Never guess a label. Post the triage request once; the HTML marker
+          # deduplicates across repeated edits and manual triage afterwards.
+          if gh api --paginate "repos/$REPO/issues/$ISSUE/comments" \
+               --jq '.[] | select(.body | contains("okaki-area-label-triage")) | .id' \
+               2>/dev/null | grep -q .; then
+            echo "Triage request already posted on #${ISSUE}; not repeating."
+            exit 0
+          fi
+          reason="$DETAIL"
+          body="${TRIAGE_MARKER}
+          This issue's **Area** answer could not be resolved to an
+          allowlisted \`area:*\` label (${reason:-unrecognised answer}), so no
+          area label was applied. A maintainer will triage it, or you can edit
+          the issue and pick one of the documented area labels."
+          if gh issue comment "$ISSUE" --repo "$REPO" --body "$body"; then
+            echo "Posted triage request on #${ISSUE}."
+          else
+            echo "::warning::area-label: could not post triage comment on #${ISSUE}; skipping (fail-open)."
+          fi
