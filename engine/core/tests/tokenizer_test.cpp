@@ -82,61 +82,61 @@ private:
     bytes bytes_;
 };
 
-void write_header(Fixture& f, std::uint64_t kvs) {
-    f.u32(kGgufMagic);
-    f.u32(kSupportedGgufVersion);
+void write_header(Fixture& fixture, std::uint64_t kvs) {
+    fixture.u32(kGgufMagic);
+    fixture.u32(kSupportedGgufVersion);
     // No tensors: this load never reads tensor data.
-    f.u64(/*value=*/0);
-    f.u64(kvs);
+    fixture.u64(/*value=*/0);
+    fixture.u64(kvs);
 }
 
-void put_uint32(Fixture& f, std::string_view key, std::uint32_t value) {
-    f.key_value(key, GgufValueType::kUint32);
-    f.u32(value);
+void put_uint32(Fixture& fixture, std::string_view key, std::uint32_t value) {
+    fixture.key_value(key, GgufValueType::kUint32);
+    fixture.u32(value);
 }
 
-void put_int32(Fixture& f, std::string_view key, std::int32_t value) {
-    f.key_value(key, GgufValueType::kInt32);
-    f.u32(static_cast<std::uint32_t>(value));
+void put_int32(Fixture& fixture, std::string_view key, std::int32_t value) {
+    fixture.key_value(key, GgufValueType::kInt32);
+    fixture.u32(static_cast<std::uint32_t>(value));
 }
 
-void put_string(Fixture& f, std::string_view key, std::string_view value) {
-    f.key_value(key, kString);
-    f.string(value);
+void put_string(Fixture& fixture, std::string_view key, std::string_view value) {
+    fixture.key_value(key, kString);
+    fixture.string(value);
 }
 
-void put_string_array(Fixture& f, std::string_view key,
+void put_string_array(Fixture& fixture, std::string_view key,
                       std::span<const std::string_view> items) {
-    f.key_value(key, GgufValueType::kArray);
-    f.array(kString, items.size());
+    fixture.key_value(key, GgufValueType::kArray);
+    fixture.array(kString, items.size());
     for (const std::string_view item : items) {
-        f.string(item);
+        fixture.string(item);
     }
 }
 
 // `scores` is written `float32` by converters, but the format tells readers to
 // support both float widths, so a `float64` array must load too.
-void put_float_array(Fixture& f, std::string_view key, std::span<const float> items) {
-    f.key_value(key, GgufValueType::kArray);
-    f.array(GgufValueType::kFloat32, items.size());
+void put_float_array(Fixture& fixture, std::string_view key, std::span<const float> items) {
+    fixture.key_value(key, GgufValueType::kArray);
+    fixture.array(GgufValueType::kFloat32, items.size());
     for (const float item : items) {
-        f.u32(std::bit_cast<std::uint32_t>(item));
+        fixture.u32(std::bit_cast<std::uint32_t>(item));
     }
 }
 
-void put_double_array(Fixture& f, std::string_view key, std::span<const double> items) {
-    f.key_value(key, GgufValueType::kArray);
-    f.array(GgufValueType::kFloat64, items.size());
+void put_double_array(Fixture& fixture, std::string_view key, std::span<const double> items) {
+    fixture.key_value(key, GgufValueType::kArray);
+    fixture.array(GgufValueType::kFloat64, items.size());
     for (const double item : items) {
-        f.u64(std::bit_cast<std::uint64_t>(item));
+        fixture.u64(std::bit_cast<std::uint64_t>(item));
     }
 }
 
-void put_int32_array(Fixture& f, std::string_view key, std::span<const std::int32_t> items) {
-    f.key_value(key, GgufValueType::kArray);
-    f.array(GgufValueType::kInt32, items.size());
+void put_int32_array(Fixture& fixture, std::string_view key, std::span<const std::int32_t> items) {
+    fixture.key_value(key, GgufValueType::kArray);
+    fixture.array(GgufValueType::kInt32, items.size());
     for (const std::int32_t item : items) {
-        f.u32(static_cast<std::uint32_t>(item));
+        fixture.u32(static_cast<std::uint32_t>(item));
     }
 }
 
@@ -149,13 +149,13 @@ struct Loaded {
     TokenizerVocabulary vocab{};
 };
 
-// Parses `f` the way a loader does — limits from the fixture's own size, header
+// Parses `fixture` the way a loader does — limits from the fixture's own size, header
 // first, then the metadata block — and loads the vocabulary from what came back.
 // The returned object owns the buffer, the value store and the entry list the
 // vocabulary borrows, so nothing here dangles.
-Loaded load(Fixture& f) {
+Loaded load(Fixture& fixture) {
     Loaded out;
-    out.input = f.buffer();
+    out.input = fixture.buffer();
     const auto limits = limits_for_file_size(out.input.size());
     out.store = GgufValueStore(limits.metadata_values);
     GgufHeader header;
@@ -179,9 +179,9 @@ constexpr std::string_view kVocabulary[] = {"<unk>", "<s>", "</s>", "hello"};
 
 // Writes the header for `kvs` key/value pairs followed by the atomic vocabulary,
 // so each test states its own key count instead of guessing one.
-void atomic_header(Fixture& f, std::uint64_t kvs) {
-    write_header(f, kvs);
-    put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+void atomic_header(Fixture& fixture, std::uint64_t kvs) {
+    write_header(fixture, kvs);
+    put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
 }
 
 }  // namespace
@@ -193,21 +193,21 @@ int main() {
 
     // --- an atomic vocabulary loads, and nothing optional is invented ------
     {
-        Fixture f;
-        atomic_header(f, /*kvs=*/1);
-        const Loaded l = load(f);
-        assert(l.parse_status == GgufStatus::kOk);
-        assert(l.status == TokenizerStatus::kOk);
-        assert(l.vocab.tokens.size() == 4);
-        assert(l.vocab.tokens[0].text == "<unk>");
-        assert(l.vocab.tokens[3].text == "hello");
-        assert(l.vocab.tokenizer_model_presence == FieldPresence::kAbsent);
-        assert(l.vocab.tokenizer_model.empty());
-        assert(l.vocab.scores_presence == FieldPresence::kAbsent);
-        assert(l.vocab.token_types_presence == FieldPresence::kAbsent);
-        assert(l.vocab.unknown_token_id_presence == FieldPresence::kAbsent);
+        Fixture fixture;
+        atomic_header(fixture, /*kvs=*/1);
+        const Loaded loaded = load(fixture);
+        assert(loaded.parse_status == GgufStatus::kOk);
+        assert(loaded.status == TokenizerStatus::kOk);
+        assert(loaded.vocab.tokens.size() == 4);
+        assert(loaded.vocab.tokens[0].text == "<unk>");
+        assert(loaded.vocab.tokens[3].text == "hello");
+        assert(loaded.vocab.tokenizer_model_presence == FieldPresence::kAbsent);
+        assert(loaded.vocab.tokenizer_model.empty());
+        assert(loaded.vocab.scores_presence == FieldPresence::kAbsent);
+        assert(loaded.vocab.token_types_presence == FieldPresence::kAbsent);
+        assert(loaded.vocab.unknown_token_id_presence == FieldPresence::kAbsent);
         // Absent and zero are different facts, which is why 0 is not a default.
-        assert(l.vocab.unknown_token_id == 0);
+        assert(loaded.vocab.unknown_token_id == 0);
     }
 
     // --- the family is reported verbatim, whatever it spells ---------------
@@ -233,107 +233,107 @@ int main() {
 
     // --- no vocabulary is a refusal, not an empty success ------------------
     {
-        Fixture f;
-        write_header(f, /*kvs=*/1);
-        put_string(f, "general.name", "no tokenizer here");
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kMissingVocabulary);
-        assert(std::string_view{tokenizer_status_error_code(l.status)} == "OKK-TKN-MALFORMED");
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/1);
+        put_string(fixture, "general.name", "no tokenizer here");
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kMissingVocabulary);
+        assert(std::string_view{tokenizer_status_error_code(loaded.status)} == "OKK-TKN-MALFORMED");
     }
 
     // --- an empty vocabulary is also a refusal -----------------------------
     {
-        Fixture f;
-        write_header(f, /*kvs=*/1);
-        put_string_array(f, "tokenizer.ggml.tokens", {});
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kMissingVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/1);
+        put_string_array(fixture, "tokenizer.ggml.tokens", {});
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kMissingVocabulary);
     }
 
     // --- merges are refused on their entries, not on their presence --------
     {
-        Fixture f;
-        atomic_header(f, /*kvs=*/2);
+        Fixture fixture;
+        atomic_header(fixture, /*kvs=*/2);
         const std::string_view merges[] = {"h e", "he l"};
-        put_string_array(f, "tokenizer.ggml.merges", merges);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kMergeDependent);
-        assert(std::string_view{tokenizer_status_error_code(l.status)} ==
+        put_string_array(fixture, "tokenizer.ggml.merges", merges);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kMergeDependent);
+        assert(std::string_view{tokenizer_status_error_code(loaded.status)} ==
                "OKK-TKN-MERGE-DEPENDENT");
     }
     {
         // An empty `merges` is the format's own statement that the vocabulary is
         // atomic, so it carries no capability this load lacks.
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
-        put_string_array(f, "tokenizer.ggml.merges", {});
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kOk);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
+        put_string_array(fixture, "tokenizer.ggml.merges", {});
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kOk);
     }
 
     // --- added tokens are refused on their entries too ---------------------
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
         const std::string_view added[] = {"<|special|>"};
-        put_string_array(f, "tokenizer.ggml.added_tokens", added);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kAddedTokenUnsupported);
-        assert(std::string_view{tokenizer_status_error_code(l.status)} == "OKK-TKN-UNSUPPORTED");
+        put_string_array(fixture, "tokenizer.ggml.added_tokens", added);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kAddedTokenUnsupported);
+        assert(std::string_view{tokenizer_status_error_code(loaded.status)} == "OKK-TKN-UNSUPPORTED");
     }
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
-        put_string_array(f, "tokenizer.ggml.added_tokens", {});
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kOk);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
+        put_string_array(fixture, "tokenizer.ggml.added_tokens", {});
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kOk);
     }
 
     // --- the optional arrays are indexed by token id, so length matters ----
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
         const float scores[] = {-12.0f, 0.0f};
-        put_float_array(f, "tokenizer.ggml.scores", scores);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kVocabularyLengthMismatch);
+        put_float_array(fixture, "tokenizer.ggml.scores", scores);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kVocabularyLengthMismatch);
     }
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
         const std::int32_t types[] = {token_type::kUnknown, token_type::kControl};
-        put_int32_array(f, "tokenizer.ggml.token_type", types);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kVocabularyLengthMismatch);
+        put_int32_array(fixture, "tokenizer.ggml.token_type", types);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kVocabularyLengthMismatch);
     }
 
     // --- a full-length score array loads under either float width ----------
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
         const float scores[] = {-12.0f, -0.5f, 0.0f, 1.25f};
-        put_float_array(f, "tokenizer.ggml.scores", scores);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kOk);
-        assert(l.vocab.scores_presence == FieldPresence::kPresent);
-        assert(l.vocab.scores.size() == 4);
-        assert(l.vocab.scores[3].as_float32() == 1.25f);
+        put_float_array(fixture, "tokenizer.ggml.scores", scores);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kOk);
+        assert(loaded.vocab.scores_presence == FieldPresence::kPresent);
+        assert(loaded.vocab.scores.size() == 4);
+        assert(loaded.vocab.scores[3].as_float32() == 1.25f);
     }
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
         const double scores[] = {-12.0, -0.5, 0.0, 1.25};
-        put_double_array(f, "tokenizer.ggml.scores", scores);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kOk);
-        assert(l.vocab.scores[3].as_float64() == 1.25);
+        put_double_array(fixture, "tokenizer.ggml.scores", scores);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kOk);
+        assert(loaded.vocab.scores[3].as_float64() == 1.25);
     }
 
     // --- every token type in the format's closed set is known --------------
@@ -342,122 +342,122 @@ int main() {
         const std::int32_t types[] = {token_type::kNormal,    token_type::kUnknown,
                                       token_type::kControl,   token_type::kUserDefined,
                                       token_type::kUnused,    token_type::kByte};
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", wide);
-        put_int32_array(f, "tokenizer.ggml.token_type", types);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kOk);
-        assert(l.vocab.token_types_presence == FieldPresence::kPresent);
-        assert(l.vocab.token_types.size() == 6);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", wide);
+        put_int32_array(fixture, "tokenizer.ggml.token_type", types);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kOk);
+        assert(loaded.vocab.token_types_presence == FieldPresence::kPresent);
+        assert(loaded.vocab.token_types.size() == 6);
     }
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
         // 0 and 7 are outside the set the format enumerates. Unlike the family
         // and the file type, this set is closed, so both are refused.
         const std::int32_t bad[] = {token_type::kNormal, 0, token_type::kByte, 7};
-        put_int32_array(f, "tokenizer.ggml.token_type", bad);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kUnknownTokenType);
-        assert(std::string_view{tokenizer_status_error_code(l.status)} == "OKK-TKN-MALFORMED");
+        put_int32_array(fixture, "tokenizer.ggml.token_type", bad);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kUnknownTokenType);
+        assert(std::string_view{tokenizer_status_error_code(loaded.status)} == "OKK-TKN-MALFORMED");
     }
 
     // --- a special token id must index the vocabulary ----------------------
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
-        put_uint32(f, "tokenizer.ggml.padding_token_id", 4);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kSpecialTokenOutOfRange);
-        assert(std::string_view{tokenizer_status_error_code(l.status)} == "OKK-TKN-MALFORMED");
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
+        put_uint32(fixture, "tokenizer.ggml.padding_token_id", 4);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kSpecialTokenOutOfRange);
+        assert(std::string_view{tokenizer_status_error_code(loaded.status)} == "OKK-TKN-MALFORMED");
     }
     {
         // The last index is in range; one past it is not. `padding_token_id` is
         // absent here, so it must not be judged as if it were index zero.
-        Fixture f;
-        write_header(f, /*kvs=*/3);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
-        put_uint32(f, "tokenizer.ggml.unknown_token_id", 3);
-        put_uint32(f, "tokenizer.ggml.separator_token_id", 0);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kOk);
-        assert(l.vocab.unknown_token_id == 3);
-        assert(l.vocab.unknown_token_id_presence == FieldPresence::kPresent);
-        assert(l.vocab.separator_token_id == 0);
-        assert(l.vocab.separator_token_id_presence == FieldPresence::kPresent);
-        assert(l.vocab.padding_token_id_presence == FieldPresence::kAbsent);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/3);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
+        put_uint32(fixture, "tokenizer.ggml.unknown_token_id", 3);
+        put_uint32(fixture, "tokenizer.ggml.separator_token_id", 0);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kOk);
+        assert(loaded.vocab.unknown_token_id == 3);
+        assert(loaded.vocab.unknown_token_id_presence == FieldPresence::kPresent);
+        assert(loaded.vocab.separator_token_id == 0);
+        assert(loaded.vocab.separator_token_id_presence == FieldPresence::kPresent);
+        assert(loaded.vocab.padding_token_id_presence == FieldPresence::kAbsent);
     }
     {
         // `bos_token_id` belongs to the summary, but the range rule covers it
         // here too, because the vocabulary is what bounds it.
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
-        put_uint32(f, "tokenizer.ggml.bos_token_id", 99);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kSpecialTokenOutOfRange);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
+        put_uint32(fixture, "tokenizer.ggml.bos_token_id", 99);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kSpecialTokenOutOfRange);
     }
 
     // --- a value this load refuses is reported, never coerced --------------
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
         // `scores` is an array of floats; a string array is a different field.
         const std::string_view scores[] = {"a", "b", "c", "d"};
-        put_string_array(f, "tokenizer.ggml.scores", scores);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kUnexpectedType);
+        put_string_array(fixture, "tokenizer.ggml.scores", scores);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kUnexpectedType);
     }
     {
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
         // The family names a tokenizer; an integer under that key is not one.
-        put_int32(f, "tokenizer.ggml.model", 2);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kUnexpectedType);
+        put_int32(fixture, "tokenizer.ggml.model", 2);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kUnexpectedType);
     }
     {
         // A negative id is refused rather than narrowed into a valid one. The
         // status is the generic one because the failure is "this value is not a
         // token id", not "this id is out of range".
-        Fixture f;
-        write_header(f, /*kvs=*/2);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
-        put_int32(f, "tokenizer.ggml.padding_token_id", -1);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kUnexpectedType);
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/2);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
+        put_int32(fixture, "tokenizer.ggml.padding_token_id", -1);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kUnexpectedType);
     }
 
     // --- an ambiguous key fails closed instead of picking one --------------
     {
-        Fixture f;
-        write_header(f, /*kvs=*/3);
-        put_string_array(f, "tokenizer.ggml.tokens", kVocabulary);
-        put_uint32(f, "tokenizer.ggml.padding_token_id", 1);
-        put_uint32(f, "tokenizer.ggml.padding_token_id", 2);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kDuplicateMetadataKey);
-        assert(l.vocab.tokens.empty());
+        Fixture fixture;
+        write_header(fixture, /*kvs=*/3);
+        put_string_array(fixture, "tokenizer.ggml.tokens", kVocabulary);
+        put_uint32(fixture, "tokenizer.ggml.padding_token_id", 1);
+        put_uint32(fixture, "tokenizer.ggml.padding_token_id", 2);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kDuplicateMetadataKey);
+        assert(loaded.vocab.tokens.empty());
     }
 
     // --- a rejected call leaves an empty vocabulary behind -----------------
     {
-        Fixture f;
-        atomic_header(f, /*kvs=*/2);
+        Fixture fixture;
+        atomic_header(fixture, /*kvs=*/2);
         const std::string_view merges[] = {"h e"};
-        put_string_array(f, "tokenizer.ggml.merges", merges);
-        const Loaded l = load(f);
-        assert(l.status == TokenizerStatus::kMergeDependent);
+        put_string_array(fixture, "tokenizer.ggml.merges", merges);
+        const Loaded loaded = load(fixture);
+        assert(loaded.status == TokenizerStatus::kMergeDependent);
         // Nothing partial survives: no borrowed span and no presence flag.
-        assert(l.vocab.tokens.empty());
-        assert(l.vocab.tokenizer_model.empty());
-        assert(l.vocab.tokenizer_model_presence == FieldPresence::kAbsent);
-        assert(l.vocab.padding_token_id_presence == FieldPresence::kAbsent);
+        assert(loaded.vocab.tokens.empty());
+        assert(loaded.vocab.tokenizer_model.empty());
+        assert(loaded.vocab.tokenizer_model_presence == FieldPresence::kAbsent);
+        assert(loaded.vocab.padding_token_id_presence == FieldPresence::kAbsent);
     }
 
     // --- every status is named and mapped ----------------------------------
