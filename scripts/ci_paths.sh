@@ -42,7 +42,11 @@ pattern_for() {
     # alternatives stay prefix matches so every file under them is covered.
     engine)  printf '%s\n' '^engine/|^proto/|^\.github/vcpkg-triplets/|^\.github/scripts/install-sccache\.sh$' ;;
     codegen) printf '%s\n' '^proto/|^schema/|^docs/errors\.md$|^docs/runbooks/|^crates/errors/src/codes\.rs$|^engine/core/include/okaki/error_codes\.h$|^scripts/(gen_errors\.py|proto_inventory\.sh|check_runbooks\.py|validate_matrix\.py)$' ;;
-    conformance) printf '%s\n' '^tests/conformance/|^schema/|^docs/references/' ;;
+    # engine/core/ joins the pattern because the conformance runner
+    # (engine/core/tests/conformance_runner.cpp) compiles against the whole
+    # core library: a core change can change the verdict the vectors assert,
+    # so the corpus must re-run rather than stay green against a stale runner.
+    conformance) printf '%s\n' '^tests/conformance/|^schema/|^docs/references/|^engine/core/' ;;
     docs)    printf '%s\n' '^docs/requirements\.md$|^scripts/(validate_requirements\.py|pr_policy\.sh)$' ;;
     ci)      printf '%s\n' "^\.github/workflows/${workflow}\.yml$|^scripts/ci_paths\.sh$" ;;
     *)       printf 'unknown area: %s\n' "$1" >&2; exit 2 ;;

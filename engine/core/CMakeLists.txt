@@ -50,6 +50,13 @@ add_executable(chat_template_render_test tests/chat_template_render_test.cpp)
 target_link_libraries(chat_template_render_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME chat_template_render_test COMMAND chat_template_render_test)
 
+# The conformance vector runner (tests/conformance, REF-008): a test-only
+# executable the Python conformance harness drives with one corpus input at a
+# time (see tests/conformance_runner.cpp for the protocol). Not a ctest case:
+# the harness owns pass/fail reporting for the corpus it runs.
+add_executable(okaki_conformance_runner tests/conformance_runner.cpp)
+target_link_libraries(okaki_conformance_runner PRIVATE okaki_core)
+
 add_executable(sha256_test tests/sha256_test.cpp)
 target_link_libraries(sha256_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME sha256_test COMMAND sha256_test)
