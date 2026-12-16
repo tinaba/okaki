@@ -3,6 +3,7 @@
 //! Normative rules: `docs/canonical-json.md` §1. Digest rendering: SHA-256
 //! over the canonical bytes, 64 lowercase hex characters, no prefix.
 
+use crate::error::PlanDigestError;
 use serde_json::{Number, Value};
 use sha2::{Digest, Sha256};
 
@@ -29,11 +30,105 @@ pub fn canonical_digest(value: &Value) -> String {
 /// Parse `text` as JSON and return its canonical bytes.
 ///
 /// Parse failures — malformed JSON, non-finite numbers, lone surrogates —
-/// are returned to the caller; canonicalization never substitutes a lossy
-/// value (fail-closed, docs/canonical-json.md §1 rules 5–6).
-pub fn canonical_json_from_str(text: &str) -> Result<Vec<u8>, serde_json::Error> {
+/// and integer literals that cannot be preserved exactly (docs/canonical-json.md
+/// §1 rule 6) are returned to the caller as [`PlanDigestError`];
+/// canonicalization never substitutes a lossy value (fail-closed).
+pub fn canonical_json_from_str(text: &str) -> Result<Vec<u8>, PlanDigestError> {
+    check_integer_literals(text)?;
     let value: Value = serde_json::from_str(text)?;
     Ok(canonical_json(&value))
+}
+
+/// Reject integer literals the canonical number model cannot preserve
+/// exactly (docs/canonical-json.md §1 rule 6).
+///
+/// `serde_json::Number` stores integers as `i64`/`u64` and everything else
+/// as `f64`, so an integer literal outside those native ranges is silently
+/// rounded at parse time: `18446744073709551617` and `18446744073709551616`
+/// both become the same `f64` and would produce identical canonical bytes.
+/// To keep distinct integers distinct, literals beyond the native range are
+/// accepted only when they already are the fixed point of the canonical
+/// rendering — the shortest round-trip digits of the nearest `f64`, which
+/// is exactly what [`write_number`] emits for such values. Everything else
+/// is rejected fail-closed.
+///
+/// The rule keeps the §1 re-parse guarantee intact: every canonical number
+/// rendering is such a fixed point, so canonical bytes always re-parse.
+/// Tokens that are not well-formed numbers are left to the JSON parser,
+/// which reports them with its own error.
+fn check_integer_literals(text: &str) -> Result<(), PlanDigestError> {
+    let bytes = text.as_bytes();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            // JSON strings: only `"` ends one, `\` escapes the next byte.
+            if escaped {
+                escaped = false;
+            } else if byte == b'"' {
+                in_string = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            index += 1;
+            continue;
+        }
+        // A number token starts with `-` or a digit outside strings; in
+        // valid JSON nothing else can begin or continue one.
+        if byte == b'-' || byte.is_ascii_digit() {
+            let start = index;
+            let mut end = index + 1;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_digit()
+                    || matches!(bytes[end], b'.' | b'e' | b'E' | b'+' | b'-'))
+            {
+                end += 1;
+            }
+            let token = &text[start..end];
+            // Only integer-syntax tokens risk silent digit loss; exponent
+            // and fractional forms are `f64` values by definition.
+            if !token.contains(['.', 'e', 'E']) {
+                check_integer_token(token)?;
+            }
+            index = end;
+            continue;
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn check_integer_token(token: &str) -> Result<(), PlanDigestError> {
+    // Native-range integers are exact by construction: positive literals
+    // fit `u64`, negative literals fit `i64` (parsed signed, so i64::MIN's
+    // digit string — one past i64::MAX in magnitude — still passes).
+    match token.strip_prefix('-') {
+        Some(_) if token.parse::<i64>().is_ok() => return Ok(()),
+        None if token.parse::<u64>().is_ok() => return Ok(()),
+        _ => {}
+    }
+    // Beyond the native range: keep only literals whose shortest round-trip
+    // `f64` rendering reproduces the literal exactly, so two distinct
+    // accepted literals can never canonicalize to the same bytes.
+    let rounded: f64 = match token.parse() {
+        Ok(value) => value,
+        // Not a well-formed number: let the JSON parser report it.
+        Err(_) => return Ok(()),
+    };
+    if rounded.to_string() == token {
+        Ok(())
+    } else {
+        Err(PlanDigestError::IntegerLiteralNotExact {
+            value: token.to_string(),
+        })
+    }
 }
 
 /// SHA-256 hex rendering shared by every okaki digest surface.
@@ -119,7 +214,7 @@ fn write_string(out: &mut Vec<u8>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::{canonical_digest, canonical_json, canonical_json_from_str};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn canonical(text: &str) -> Vec<u8> {
         canonical_json_from_str(text).expect("valid JSON text must parse")
@@ -173,6 +268,58 @@ mod tests {
         assert_eq!(canonical("9223372036854775807"), b"9223372036854775807");
         assert_eq!(canonical("-9223372036854775808"), b"-9223372036854775808");
         assert_eq!(canonical("18446744073709551615"), b"18446744073709551615");
+    }
+
+    #[test]
+    fn equal_decimal_spellings_collapse_to_one_digest() {
+        // PR #173 review regression: spellings of the same real number must
+        // never diverge. With serde_json's `float_roundtrip`, all of these
+        // parse to the nearest `f64` and render identically.
+        let first = canonical("0.9999999999999999");
+        assert_eq!(first, b"0.9999999999999999");
+        for text in ["0.99999999999999990", "9.999999999999999e-1"] {
+            assert_eq!(canonical(text), first, "spelling {text} must collapse");
+        }
+        // Re-parsing the canonical bytes is a fixed point.
+        let reparsed = String::from_utf8(first.clone()).expect("canonical form is UTF-8 JSON");
+        assert_eq!(canonical(&reparsed), first);
+        // Digest-level equivalence for both spellings.
+        let digest_of = |text: &str| {
+            canonical_digest(&serde_json::from_str::<Value>(text).expect("valid JSON text"))
+        };
+        assert_eq!(
+            digest_of("0.9999999999999999"),
+            digest_of("0.99999999999999990")
+        );
+    }
+
+    #[test]
+    fn integer_literals_beyond_native_range_are_exact_or_rejected() {
+        // PR #173 review regression: distinct integers beyond the native
+        // range must never share canonical bytes. Lossy literals are
+        // rejected fail-closed instead of being silently rounded to the
+        // same `f64`.
+        assert!(canonical_json_from_str("18446744073709551617").is_err()); // u64::MAX + 1
+        assert!(canonical_json_from_str("18446744073709551618").is_err());
+        assert!(canonical_json_from_str("-9223372036854775809").is_err()); // i64::MIN - 1
+        assert!(canonical_json_from_str("-99999999999999999999").is_err());
+        // 2^64 itself is not a fixed point (its canonical rendering ends in
+        // ...552000), so the literal is rejected rather than re-rendered.
+        assert!(canonical_json_from_str("18446744073709551616").is_err());
+        // Fixed-point literals — the canonical renderings of large `f64`
+        // values — keep their digits and re-parse to themselves.
+        assert_eq!(
+            canonical("1000000000000000000000"),
+            b"1000000000000000000000"
+        );
+        assert_eq!(
+            canonical("-1000000000000000000000"),
+            b"-1000000000000000000000"
+        );
+        assert_eq!(canonical("18446744073709552000"), b"18446744073709552000");
+        // Equal values collapse across syntaxes: `1e21` is the exponent form
+        // of that fixed-point rendering.
+        assert_eq!(canonical("1e21"), canonical("1000000000000000000000"));
     }
 
     #[test]

@@ -217,6 +217,54 @@ fn semantic_changes_change_the_digest() {
     }
 }
 
+/// PR #173 review regression: spellings of the same real number, and the
+/// canonical bytes re-parsed a second time, must hash identically
+/// (docs/canonical-json.md §1 rule 6; correctly-rounded decimal parsing).
+#[test]
+fn equal_decimal_spellings_and_reparsed_bytes_hash_identically() {
+    for text in [
+        "0.9999999999999999",
+        "0.99999999999999990",
+        "9.999999999999999e-1",
+    ] {
+        let bytes = canonical_json_from_str(text).expect("valid JSON text");
+        assert_eq!(
+            bytes, b"0.9999999999999999",
+            "spelling {text} must render fixed"
+        );
+        let value: serde_json::Value = serde_json::from_str(text).expect("valid JSON text");
+        let reparsed: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("canonical bytes must re-parse");
+        assert_eq!(canonical_digest(&value), canonical_digest(&reparsed));
+    }
+}
+
+/// PR #173 review regression: integer literals just past the native limits
+/// are rejected fail-closed instead of collapsing distinct integers onto
+/// one digest (docs/canonical-json.md §1 rule 6).
+#[test]
+fn integer_literals_just_past_native_limits_are_rejected() {
+    for text in [
+        "18446744073709551617", // u64::MAX + 1
+        "-9223372036854775809", // i64::MIN - 1
+        "99999999999999999999999999",
+    ] {
+        assert!(
+            canonical_json_from_str(text).is_err(),
+            "{text} must be rejected instead of silently rounded"
+        );
+    }
+    // The native boundary values themselves stay exact.
+    assert_eq!(
+        canonical_json_from_str("18446744073709551615").expect("u64::MAX is exact"),
+        b"18446744073709551615"
+    );
+    assert_eq!(
+        canonical_json_from_str("-9223372036854775808").expect("i64::MIN is exact"),
+        b"-9223372036854775808"
+    );
+}
+
 /// Required test 3: hardware snapshot stabilization — the digest is stable
 /// for reproducible fields and every included field is digest-relevant.
 #[test]

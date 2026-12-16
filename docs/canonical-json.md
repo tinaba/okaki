@@ -59,6 +59,31 @@ Rules, applied to every node:
    - `-0.0` is emitted as `-0` and is distinct from `0`;
    - non-finite values (`NaN`, `±Infinity`) are not representable and are
      rejected at parse time (fail-closed); they never reach a digest.
+
+   **Parser guarantee.** Decimal text is parsed with correctly-rounded
+   semantics (serde_json `float_roundtrip`): two spellings of the same real
+   number — `0.9999999999999999` and `0.99999999999999990` — always produce
+   the same `f64` and therefore the same canonical bytes.
+
+   **Integer-literal limits (fail-closed).** `serde_json::Number` stores
+   integers as `i64`/`u64` and everything else as `f64`, so an integer
+   literal outside those native ranges is rounded at parse time. Text
+   canonicalization (`canonical_json_from_str`) therefore accepts integer
+   literals only
+
+   - within the native `i64`/`u64` range (emitted as exact digits), or
+   - beyond that range, only when the literal already equals the canonical
+     fixed-point rendering of the nearest `f64` — its shortest round-trip
+     digits, which is exactly what the encoder emits for such values.
+
+   Any other out-of-range literal (for example `18446744073709551617`,
+   which would round to the same `f64` as `18446744073709551616`) is
+   rejected with an error instead of being silently rounded, so distinct
+   integers can never share a digest. The rule keeps the §1 re-parse
+   guarantee intact: every canonical number rendering is such a fixed
+   point, so canonical bytes always re-parse to themselves. Typed digest
+   inputs (§2, §3) use `i64`/`u64` fields and cannot carry out-of-range
+   integers at all; the rule binds only the generic text surface.
 7. **Literals.** `true`, `false`, and `null` are emitted lowercase.
 8. **Duplicate keys.** Canonicalization is defined over parsed values, which
    cannot carry duplicates. The typed digest inputs of §2 and §3 are built
@@ -153,3 +178,8 @@ exit criteria; determinism findings TF-01…TF-05 class concerns).
 
 - Initial specification (PR-030, issue #42): rules §1, hardware snapshot
   field table and exclusions §2, plan digest field table §3.
+- Review hardening (PR-030 review): correctly-rounded decimal parsing
+  (`float_roundtrip`) and the fail-closed integer-literal limit rule of
+  §1 rule 6. No pinned golden vector changes: they contain only integers
+  within the native range, whose canonical bytes and digests are
+  unaffected.
