@@ -1,0 +1,12 @@
+[package]
+name = "okaki-plan-digest"
+description = "Canonical-JSON plan digest and hardware-snapshot digest (PR-030; RT-ADM-003/005, design §6.2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+sha2 = "0.10"
+thiserror = { workspace = true }
