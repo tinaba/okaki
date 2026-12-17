@@ -383,7 +383,7 @@ std::string CheckFull(const Case& c, KernelStatus status, std::vector<double> ac
   if (status != KernelStatus::kOk) {
     return std::string("kernel returned ") + StatusName(status);
   }
-  const std::vector<double>& expected = GetOutput(c, "out");
+  const std::vector<double> expected = GetOutput(c, "out");
   double max_error = 0.0;
   if (!CompareFull(actual, expected, c.tol, &max_error)) {
     return "mismatch (max_err=" + std::to_string(max_error) + ", tol=" + std::to_string(c.tol) +
@@ -466,7 +466,7 @@ std::string RunMask(const Case& c) {
 }
 
 std::string RunDequant(const Case& c) {
-  const std::vector<unsigned char>& bytes = GetBin(c, "block");
+  const std::vector<unsigned char> bytes = GetBin(c, "block");
   const std::size_t block_count = bytes.size() / kQ4KBlockBytes;
   if (block_count == 0 || bytes.size() % kQ4KBlockBytes != 0) {
     Die(Where(c) + ": BIN block length not a multiple of kQ4KBlockBytes");
