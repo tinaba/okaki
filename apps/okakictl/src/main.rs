@@ -41,9 +41,12 @@ fn run() -> Result<(), String> {
         std::fs::read_to_string(&path).map_err(|err| format!("cannot read {path}: {err}"))?;
     let advisories = okaki_admission_planner::advisories_from_json(&contents)
         .map_err(|err| format!("cannot parse advisories from {path}: {err}"))?;
-    println!(
-        "{}",
-        okaki_admission_planner::canonical_advisories_json(&advisories)
-    );
+    // Byte-identical rendering (PM-03): the renderer output goes to stdout
+    // verbatim — no trailing newline — so a byte comparison against the
+    // management API's `advisories` payload succeeds.
+    use std::io::Write;
+    std::io::stdout()
+        .write_all(okaki_admission_planner::canonical_advisories_json(&advisories).as_bytes())
+        .map_err(|err| format!("cannot write advisories to stdout: {err}"))?;
     Ok(())
 }

@@ -490,13 +490,15 @@ async fn admin_admission_plan_detail(
             }),
         ));
     };
-    let plan_payload: serde_json::Value =
-        serde_json::from_str(&record.plan_json).map_err(|err| {
-            plan_history::http_error(&OkakiError::new(
-                ErrorCode(codes::OKK_ADM_0003),
-                format!("persisted plan JSON is unreadable: {err}"),
-            ))
-        })?;
+    // Re-typed rather than `serde_json::Value`: a generic Value map would
+    // re-sort object keys, so the nested advisories would lose the canonical
+    // field order the typed `advisories` array preserves (PM-03).
+    let plan_payload: AdmissionPlan = serde_json::from_str(&record.plan_json).map_err(|err| {
+        plan_history::http_error(&OkakiError::new(
+            ErrorCode(codes::OKK_ADM_0003),
+            format!("persisted plan JSON is unreadable: {err}"),
+        ))
+    })?;
     Ok(Json(PlanDetailResponse {
         plan_id: record.plan_id,
         created_at: record.created_at,
@@ -528,7 +530,7 @@ struct PlanDetailResponse {
     limiting_resource: Option<String>,
     plan_digest: String,
     advisories: Vec<AdvisoryWarning>,
-    plan: serde_json::Value,
+    plan: AdmissionPlan,
 }
 
 /// Admission routes carry only the plan-history store: no supervisor,
@@ -1176,6 +1178,17 @@ mod tests {
         assert!(
             raw.contains(&canonical_line),
             "detail payload must embed the canonical advisories JSON verbatim; got: {raw}"
+        );
+        // The nested persisted plan (typed, not a generic Value) must keep
+        // canonical advisory field order too, so `plan.warnings` and
+        // `advisories` never disagree (review finding: reordered warnings).
+        let warnings_at = raw
+            .find("\"warnings\":[{")
+            .expect("nested plan carries the warnings array");
+        assert!(
+            raw[warnings_at..].starts_with("\"warnings\":[{\"suggestion_kind\":"),
+            "nested plan warnings must start with the canonical first field; got: {}",
+            &raw[warnings_at..warnings_at + 80.min(raw.len() - warnings_at)]
         );
     }
 

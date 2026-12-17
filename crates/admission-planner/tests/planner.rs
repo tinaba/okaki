@@ -103,7 +103,10 @@ fn not_runnable_reports_host_memory_and_slot_remediation() {
     assert_eq!(plan.backend, BACKEND_ROUTE_NONE);
     assert_eq!(plan.gpu_layers, 0);
     assert_eq!(plan.cpu_layers, 32);
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_HOST_MEMORY)
+    );
     assert_eq!(plan.warnings.len(), 1);
     let w = &plan.warnings[0];
     assert_eq!(w.suggestion_kind, "reduce_slots");
@@ -133,7 +136,10 @@ fn not_runnable_without_safe_remediation_has_empty_warnings() {
     let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
     assert!(plan.warnings.is_empty(), "no safe remediation exists");
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_HOST_MEMORY)
+    );
 }
 
 #[test]
@@ -184,7 +190,10 @@ fn cpu_plans_account_for_activation_peak() {
         plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE,
         "CPU activation peak must count toward the host budget"
     );
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_HOST_MEMORY)
+    );
 }
 
 // --- RT-MEM-007: MANUAL placement ---------------------------------------
@@ -218,7 +227,10 @@ fn manual_infeasible_placement_is_not_runnable_with_gpu_memory() {
     req.total_memory_bytes = 2 * GIB;
     let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_GPU_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_GPU_MEMORY)
+    );
     assert_eq!(plan.gpu_layers, 32);
     // No reduction helps while the placement is pinned: even the smallest
     // KV (1 slot, 1 token) still overshoots 2 GiB VRAM.
@@ -236,7 +248,10 @@ fn manual_gpu_rejection_can_report_a_remediation() {
     req.kv_bytes_per_slot_token = 768 * 1024; // 4 * 4096 * 768 KiB = 12 GiB
     let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_GPU_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_GPU_MEMORY)
+    );
     assert_eq!(plan.warnings.len(), 1);
     assert_eq!(plan.warnings[0].suggestion_kind, "reduce_slots");
     assert!(
@@ -259,7 +274,10 @@ fn manual_cpu_rejection_reports_host_memory() {
     let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
     assert_eq!(plan.gpu_layers, 0);
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_HOST_MEMORY)
+    );
     assert!(plan.warnings.is_empty());
 }
 

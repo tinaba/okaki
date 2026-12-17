@@ -44,6 +44,11 @@ plan with no audit trail (fail-closed).
 
 ### OKK-ADM-0004 (unknown plan_id)
 
+The plan history is bounded: each recorded plan prunes the oldest plans
+beyond the retention cap (1024), so a `plan_id` can disappear while the
+daemon keeps running. A missing id is not itself a fault — re-run the
+dry-run if the plan is still needed.
+
 1. List recorded plans and confirm the id:
 
    ```sh

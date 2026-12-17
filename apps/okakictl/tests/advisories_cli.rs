@@ -35,9 +35,9 @@ fn advisories_array_renders_identically_to_the_golden_fixture() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        String::from_utf8(output.stdout).expect("utf-8 stdout"),
-        format!("{GOLDEN}\n"),
-        "CLI output must be the canonical renderer bytes verbatim"
+        output.stdout,
+        GOLDEN.as_bytes(),
+        "CLI stdout must be the canonical renderer bytes verbatim (no added newline)"
     );
     std::fs::remove_file(&path).ok();
 }
@@ -54,8 +54,8 @@ fn dry_run_plan_warnings_render_identically_to_the_golden_fixture() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        String::from_utf8(output.stdout).expect("utf-8 stdout"),
-        format!("{GOLDEN}\n"),
+        output.stdout,
+        GOLDEN.as_bytes(),
         "plan-history detail envelope must render the same bytes"
     );
     std::fs::remove_file(&path).ok();

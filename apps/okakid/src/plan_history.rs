@@ -50,6 +50,12 @@ pub struct PlanRecord {
     pub plan_json: String,
 }
 
+/// Maximum number of plans retained in the history (design §6.2: the plan
+/// history is an audit aid, not an archive). Recording prunes the oldest
+/// plans beyond this cap in the same transaction, so an unbounded local
+/// caller cannot fill the state volume through repeated dry-runs.
+pub(crate) const MAX_PLANS_RETAINED: i64 = 1024;
+
 pub struct PlanHistoryStore {
     connection: Connection,
 }
@@ -171,8 +177,41 @@ impl PlanHistoryStore {
             )
             .map_err(|e| storage_error("failed to insert advisories", e))?;
         }
+        Self::prune_oldest(&tx)?;
         tx.commit()
             .map_err(|e| storage_error("failed to commit plan record", e))?;
+        Ok(())
+    }
+
+    /// Bounded retention: drop the oldest plans beyond [`MAX_PLANS_RETAINED`]
+    /// together with their advisories, so the history cannot grow without
+    /// limit. Runs inside the recording transaction.
+    fn prune_oldest(tx: &rusqlite::Transaction) -> Result<(), OkakiError> {
+        let total: i64 = tx
+            .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
+            .map_err(|e| storage_error("failed to count plans", e))?;
+        // Note: `saturating_sub` clamps at `i64::MIN`, not at zero, and a
+        // negative SQLite `LIMIT` means *unlimited* — compare explicitly.
+        let excess = if total > MAX_PLANS_RETAINED {
+            total - MAX_PLANS_RETAINED
+        } else {
+            0
+        };
+        if excess == 0 {
+            return Ok(());
+        }
+        tx.execute(
+            "DELETE FROM advisories WHERE plan_id IN ( \
+                 SELECT plan_id FROM plans ORDER BY rowid LIMIT ?1)",
+            params![excess],
+        )
+        .map_err(|e| storage_error("failed to prune advisories", e))?;
+        tx.execute(
+            "DELETE FROM plans WHERE plan_id IN ( \
+                 SELECT plan_id FROM plans ORDER BY rowid LIMIT ?1)",
+            params![excess],
+        )
+        .map_err(|e| storage_error("failed to prune plans", e))?;
         Ok(())
     }
 
@@ -282,5 +321,72 @@ impl PlanHistoryStore {
             advisories,
             ..record
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The history is bounded: recording prunes the oldest plans beyond
+    /// [`MAX_PLANS_RETAINED`], so repeated dry-runs cannot fill the state
+    /// volume (review finding: unbounded disk use).
+    #[test]
+    fn pruning_keeps_only_the_newest_retention_cap_plans() {
+        let store = PlanHistoryStore::open_in_memory();
+        let tx = store.connection.unchecked_transaction().unwrap();
+        for i in 0..(MAX_PLANS_RETAINED + 5) {
+            tx.execute(
+                "INSERT INTO plans (plan_id, created_at, model_id, model_revision, \
+                 execution_class, backend, limiting_resource, plan_digest, plan_json) \
+                 VALUES (?1, 't', 'm', 'r', 'c', 'b', NULL, 'd', '{}')",
+                params![format!("plan-{i:05}")],
+            )
+            .unwrap();
+        }
+        PlanHistoryStore::prune_oldest(&tx).unwrap();
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, MAX_PLANS_RETAINED);
+        let newest: String = tx
+            .query_row(
+                "SELECT plan_id FROM plans ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(newest, format!("plan-{:05}", MAX_PLANS_RETAINED + 4));
+        let oldest: String = tx
+            .query_row(
+                "SELECT plan_id FROM plans ORDER BY rowid LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(oldest, "plan-00005");
+        tx.commit().unwrap();
+    }
+
+    /// A history at or below the cap is never pruned.
+    #[test]
+    fn pruning_below_the_cap_deletes_nothing() {
+        let store = PlanHistoryStore::open_in_memory();
+        let tx = store.connection.unchecked_transaction().unwrap();
+        for i in 0..3 {
+            tx.execute(
+                "INSERT INTO plans (plan_id, created_at, model_id, model_revision, \
+                 execution_class, backend, limiting_resource, plan_digest, plan_json) \
+                 VALUES (?1, 't', 'm', 'r', 'c', 'b', NULL, 'd', '{}')",
+                params![format!("plan-{i}")],
+            )
+            .unwrap();
+        }
+        PlanHistoryStore::prune_oldest(&tx).unwrap();
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        tx.commit().unwrap();
     }
 }

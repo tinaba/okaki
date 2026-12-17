@@ -40,7 +40,7 @@ pub const LIMITING_RESOURCE_HOST_MEMORY: &str = "host_memory";
 /// `QualityChange`). Dry-run does not yet emit quality changes: the runtime
 /// profile quality allowlists arrive with the quality-policy work, so this
 /// list is always empty in PR-031.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct QualityChange {
     pub kind: String,
     pub field: String,
@@ -67,14 +67,16 @@ pub struct AdvisoryWarning {
 }
 
 /// The dry-run admission plan: exactly the Appendix A.3 keys, in A.3 order.
-#[derive(Debug, Serialize)]
+/// `Deserialize` supports reading persisted plans back (plan history, PR-032)
+/// without a generic `serde_json::Value` that would re-sort keys.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AdmissionPlan {
     pub plan_id: String,
     pub plan_digest: String,
     pub model_revision: String,
     pub runtime_profile: String,
-    pub execution_class: &'static str,
-    pub backend: &'static str,
+    pub execution_class: String,
+    pub backend: String,
     pub hardware_snapshot_digest: String,
     pub capability_matrix_revision: String,
     pub gpu_layers: u64,
@@ -87,7 +89,7 @@ pub struct AdmissionPlan {
     pub context_limit_tokens: i64,
     pub quality_changes: Vec<QualityChange>,
     pub warnings: Vec<AdvisoryWarning>,
-    pub limiting_resource: Option<&'static str>,
+    pub limiting_resource: Option<String>,
     pub created_at: String,
 }
 
@@ -220,8 +222,8 @@ pub fn evaluate_plan_at(
         plan_digest,
         model_revision: req.model_revision.clone(),
         runtime_profile: req.runtime_profile.clone(),
-        execution_class,
-        backend,
+        execution_class: execution_class.to_string(),
+        backend: backend.to_string(),
         hardware_snapshot_digest,
         capability_matrix_revision: req.capability_matrix_revision.clone(),
         gpu_layers,
@@ -234,7 +236,7 @@ pub fn evaluate_plan_at(
         context_limit_tokens: req.context_limit_tokens,
         quality_changes: Vec::new(),
         warnings,
-        limiting_resource: limiting,
+        limiting_resource: limiting.map(String::from),
         created_at: created,
     })
 }
