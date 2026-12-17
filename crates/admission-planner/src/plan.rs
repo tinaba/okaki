@@ -16,7 +16,7 @@ use crate::error::PlannerError;
 use crate::request::DryRunRequest;
 use crate::time::rfc3339_utc;
 use okaki_plan_digest::{HardwareSnapshotInput, PlanDigestInput};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
 /// Appendix A.3 `execution_class` values.
@@ -52,7 +52,12 @@ pub struct QualityChange {
 /// A structured remediation suggestion (Appendix A.3 `warnings`, proto
 /// `Advisory`). `kb_id` stays empty until the advisory knowledge base is
 /// populated; the structured shape is fixed now so PR-032 can render it.
-#[derive(Debug, Serialize)]
+///
+/// `Clone`/`PartialEq`/`Deserialize` (PR-032) support plan-history
+/// persistence: advisories are stored per field and re-rendered through
+/// [`canonical_advisories_json`](crate::canonical_advisories_json), the same
+/// renderer used by the CLI and the management API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdvisoryWarning {
     pub suggestion_kind: String,
     pub field: String,
