@@ -15,3 +15,6 @@ __pycache__/
 .vcpkg_installed/
 /.vcpkg-files/
 .DS_Store
+
+# numerical harness builds (PR-040)
+build-numerical/
