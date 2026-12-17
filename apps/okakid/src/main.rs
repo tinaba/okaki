@@ -9,6 +9,7 @@ use axum::{
 };
 use errors::{codes, ErrorCode, OkakiError};
 use fs2::FileExt;
+use okaki_admission_planner::{evaluate_plan, AdmissionPlan, DryRunRequest};
 use okaki_config::{load_default, validate_bind, RootConfig};
 use okaki_proto::engine::v1::EngineState;
 use okaki_supervisor::{
@@ -413,6 +414,23 @@ async fn admin_engine_reset(
     Ok(Json(serde_json::json!({ "status": "reset_requested" })))
 }
 
+/// Dry-run admission planning (PR-031, RT-ADM-001..003). Strictly
+/// side-effect free: no state, registry, audit, or engine interaction —
+/// rejections are reported as OKK-ADM-0002 and change nothing.
+async fn admin_admission_dry_run(
+    Json(req): Json<DryRunRequest>,
+) -> Result<Json<AdmissionPlan>, (StatusCode, Json<ApiError>)> {
+    evaluate_plan(&req).map(Json).map_err(|err| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_ADM_0002,
+                message: err.to_string(),
+            }),
+        )
+    })
+}
+
 fn app_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
@@ -421,6 +439,7 @@ fn app_router(state: AppState) -> Router {
         .route("/admin/v1/health", get(admin_health))
         .route("/admin/v1/status", get(admin_status))
         .route("/admin/v1/engine/reset", post(admin_engine_reset))
+        .route("/admin/v1/admission/dry-run", post(admin_admission_dry_run))
         .with_state(state)
         .layer(middleware::from_fn(correlation_id_middleware))
 }
@@ -698,5 +717,162 @@ mod tests {
                 "not_ready"
             );
         }
+    }
+
+    // --- PR-031: dry-run admission endpoint -----------------------------
+
+    use tower::ServiceExt;
+
+    fn dry_run_body() -> serde_json::Value {
+        serde_json::json!({
+            "model_id": "test-model",
+            "model_revision": "rev-0001",
+            "runtime_profile": "EXACT",
+            "slots": 2,
+            "context_limit_tokens": 4096,
+            "kv_format": "q8_0",
+            "micro_batch": 1,
+            "capability_matrix_revision": "cm-2026.01",
+            "total_layers": 32,
+            "per_layer_weight_bytes": 268435456u64,
+            "non_layer_weight_bytes": 1073741824u64,
+            "kv_bytes_per_slot_token": 65536u64,
+            "hidden_size": 4096,
+            "vocab_size": 32000,
+            "compute_capability": "8.6",
+            "driver_version": "560.94",
+            "gpu_uuid": "GPU-3090-test",
+            "total_memory_bytes": 25769803776u64,
+            "available_host_memory_bytes": 34359738368u64,
+            "external_committed_bytes": 0u64,
+            "display_used_bytes": 1073741824u64
+        })
+    }
+
+    // The dry-run route is deliberately stateless: no supervisor, audit, or
+    // registry handle exists on its path, so it cannot mutate anything.
+    fn dry_run_router() -> Router {
+        Router::new().route("/admin/v1/admission/dry-run", post(admin_admission_dry_run))
+    }
+
+    async fn post_dry_run(body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+        let response = dry_run_router()
+            .oneshot(
+                axum::http::Request::post("/admin/v1/admission/dry-run")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        // Extractor rejections come back as text/plain; only JSON bodies
+        // carry the registry-coded payload.
+        let value = if content_type.contains("application/json") {
+            serde_json::from_slice(&bytes).unwrap()
+        } else {
+            serde_json::Value::Null
+        };
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn dry_run_returns_an_a3_plan_for_valid_requests() {
+        let (status, body) = post_dry_run(dry_run_body()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["execution_class"], "FULL_GPU");
+        assert_eq!(body["backend"], "cuda-cublaslt");
+        assert_eq!(body["slots"], 2);
+        assert_eq!(body["context_limit_tokens"], 4096);
+        assert!(body["limiting_resource"].is_null());
+        for key in [
+            "plan_id",
+            "plan_digest",
+            "model_revision",
+            "runtime_profile",
+            "execution_class",
+            "backend",
+            "hardware_snapshot_digest",
+            "capability_matrix_revision",
+            "gpu_layers",
+            "cpu_layers",
+            "estimated_peak_vram_bytes",
+            "estimated_peak_ram_bytes",
+            "kv_cache_bytes",
+            "workspace_bytes",
+            "slots",
+            "context_limit_tokens",
+            "quality_changes",
+            "warnings",
+            "limiting_resource",
+            "created_at",
+        ] {
+            assert!(body.get(key).is_some(), "missing A.3 key {key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dry_run_is_repeatable_without_mutation() {
+        // Identical requests produce identical digests: the endpoint keeps no
+        // state between calls, so nothing it observed changed the inputs.
+        let first = post_dry_run(dry_run_body()).await;
+        let second = post_dry_run(dry_run_body()).await;
+        assert_eq!(first.0, StatusCode::OK);
+        assert_eq!(first.1["plan_digest"], second.1["plan_digest"]);
+        assert_eq!(
+            first.1["hardware_snapshot_digest"],
+            second.1["hardware_snapshot_digest"]
+        );
+        assert_ne!(first.1["plan_id"], second.1["plan_id"]);
+    }
+
+    #[tokio::test]
+    async fn dry_run_rejects_invalid_requests_fail_closed() {
+        let mut body = dry_run_body();
+        body["slots"] = serde_json::json!(0);
+        let (status, payload) = post_dry_run(body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["code"], "OKK-ADM-0002");
+
+        body = dry_run_body();
+        body["typo_field"] = serde_json::json!(7);
+        let (status, payload) = post_dry_run(body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            payload.get("code").is_none(),
+            "extractor rejection carries no registry code"
+        );
+    }
+
+    #[tokio::test]
+    async fn dry_run_rejects_out_of_range_integer_literals() {
+        // canonical-json §1 rule 6: integers outside the exact range must
+        // fail closed rather than be silently accepted or rounded.
+        let mut body = dry_run_body();
+        body["per_layer_weight_bytes"] = serde_json::json!("18446744073709551616");
+        let parsed: Result<DryRunRequest, _> = serde_json::from_str(&body.to_string());
+        assert!(parsed.is_err());
+        let response = dry_run_router()
+            .oneshot(
+                axum::http::Request::post("/admin/v1/admission/dry-run")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        body.to_string()
+                            .replace("\"18446744073709551616\"", "18446744073709551616"),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

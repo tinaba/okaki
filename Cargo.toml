@@ -6,6 +6,7 @@ resolver = "2"
 members = [
     "apps/okakid",
     "apps/okakictl",
+    "crates/admission-planner",
     "crates/errors",
     "crates/api-types",
     "crates/config",

@@ -15,6 +15,7 @@ pub const OKK_ENG_CRASH: &str = "OKK-ENG-CRASH";
 pub const OKK_ENG_HANG: &str = "OKK-ENG-HANG";
 pub const OKK_SRV_OVERLOADED: &str = "OKK-SRV-OVERLOADED";
 pub const OKK_ADM_0001: &str = "OKK-ADM-0001";
+pub const OKK_ADM_0002: &str = "OKK-ADM-0002";
 pub const OKK_SEC_0102: &str = "OKK-SEC-0102";
 pub const OKK_MDL_GGUF_NOT_GGUF: &str = "OKK-MDL-GGUF-NOT-GGUF";
 pub const OKK_MDL_GGUF_MALFORMED: &str = "OKK-MDL-GGUF-MALFORMED";
@@ -40,6 +41,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_ENG_HANG,
     OKK_SRV_OVERLOADED,
     OKK_ADM_0001,
+    OKK_ADM_0002,
     OKK_SEC_0102,
     OKK_MDL_GGUF_NOT_GGUF,
     OKK_MDL_GGUF_MALFORMED,
@@ -155,6 +157,16 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0011",
         http: 400,
         runbook: "docs/runbooks/admin-reset-confirm.md",
+    },
+    ErrorSpec {
+        code: "OKK-ADM-0002",
+        severity: "warn",
+        component: "ADM",
+        explanation: "A dry-run admission request was rejected by the planner because its inputs were invalid or could not be planned fail-closed.",
+        remediation: "Fix the reported field (missing budget inputs, out-of-range value, or MANUAL placement without an in-range gpu layer count) and re-send POST /admin/v1/admission/dry-run; no state was changed by the rejected request.",
+        kb: "OKK-KB-0023",
+        http: 422,
+        runbook: "docs/runbooks/admission-dry-run-rejected.md",
     },
     ErrorSpec {
         code: "OKK-SEC-0102",

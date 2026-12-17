@@ -1,0 +1,300 @@
+//! Dry-run admission plan evaluation (PR-031).
+//!
+//! [`evaluate_plan`] is a pure function: it reads the request, evaluates the
+//! design §6.1 budget model, classifies placement (AC-003..AC-006), assembles
+//! the Appendix A.3 result, and returns it. It never touches the engine, the
+//! registry, the audit log, or any other state — dry-run is side-effect free
+//! by construction (RT-ADM-001).
+//!
+//! The `plan_digest` and `hardware_snapshot_digest` are computed by
+//! `okaki-plan-digest` (PR-030) over the design §6.2 / docs/canonical-json.md
+//! §3 field lists, which contain no timestamps or volatile fields: the same
+//! inputs always produce byte-identical digests (RT-ADM-003).
+
+use crate::budget;
+use crate::error::PlannerError;
+use crate::request::DryRunRequest;
+use crate::time::rfc3339_utc;
+use okaki_plan_digest::{HardwareSnapshotInput, PlanDigestInput};
+use serde::Serialize;
+use std::time::SystemTime;
+
+/// Appendix A.3 `execution_class` values.
+pub const EXECUTION_CLASS_FULL_GPU: &str = "FULL_GPU";
+pub const EXECUTION_CLASS_GPU_RAM_HYBRID: &str = "GPU_RAM_HYBRID";
+pub const EXECUTION_CLASS_CPU_RAM: &str = "CPU_RAM";
+pub const EXECUTION_CLASS_NOT_RUNNABLE: &str = "NOT_RUNNABLE";
+
+/// Appendix A.3 `backend` route identifiers.
+pub const BACKEND_ROUTE_CUDA: &str = "cuda-cublaslt";
+pub const BACKEND_ROUTE_CPU: &str = "cpu-avx2";
+/// Route placeholder for a `NOT_RUNNABLE` plan: nothing is selected, but the
+/// plan digest still needs a canonical non-empty route value.
+pub const BACKEND_ROUTE_NONE: &str = "none";
+
+/// Appendix A.3 `limiting_resource` values.
+pub const LIMITING_RESOURCE_GPU_MEMORY: &str = "gpu_memory";
+pub const LIMITING_RESOURCE_HOST_MEMORY: &str = "host_memory";
+
+/// A quality impact of the plan (Appendix A.3 `quality_changes`, proto
+/// `QualityChange`). Dry-run does not yet emit quality changes: the runtime
+/// profile quality allowlists arrive with the quality-policy work, so this
+/// list is always empty in PR-031.
+#[derive(Debug, Serialize)]
+pub struct QualityChange {
+    pub kind: String,
+    pub field: String,
+    pub from_value: String,
+    pub to_value: String,
+    pub rationale: String,
+}
+
+/// A structured remediation suggestion (Appendix A.3 `warnings`, proto
+/// `Advisory`). `kb_id` stays empty until the advisory knowledge base is
+/// populated; the structured shape is fixed now so PR-032 can render it.
+#[derive(Debug, Serialize)]
+pub struct AdvisoryWarning {
+    pub suggestion_kind: String,
+    pub field: String,
+    pub target_value: String,
+    pub expected_effect: String,
+    pub kb_id: String,
+}
+
+/// The dry-run admission plan: exactly the Appendix A.3 keys, in A.3 order.
+#[derive(Debug, Serialize)]
+pub struct AdmissionPlan {
+    pub plan_id: String,
+    pub plan_digest: String,
+    pub model_revision: String,
+    pub runtime_profile: String,
+    pub execution_class: &'static str,
+    pub backend: &'static str,
+    pub hardware_snapshot_digest: String,
+    pub capability_matrix_revision: String,
+    pub gpu_layers: u64,
+    pub cpu_layers: u64,
+    pub estimated_peak_vram_bytes: u64,
+    pub estimated_peak_ram_bytes: u64,
+    pub kv_cache_bytes: u64,
+    pub workspace_bytes: u64,
+    pub slots: i64,
+    pub context_limit_tokens: i64,
+    pub quality_changes: Vec<QualityChange>,
+    pub warnings: Vec<AdvisoryWarning>,
+    pub limiting_resource: Option<&'static str>,
+    pub created_at: String,
+}
+
+/// Evaluate a dry-run request with the current time as `created_at`.
+pub fn evaluate_plan(req: &DryRunRequest) -> Result<AdmissionPlan, PlannerError> {
+    evaluate_plan_at(req, SystemTime::now())
+}
+
+/// Evaluate a dry-run request with an explicit `created_at` timestamp
+/// (deterministic entry point for tests and future replay tooling).
+pub fn evaluate_plan_at(
+    req: &DryRunRequest,
+    created_at: SystemTime,
+) -> Result<AdmissionPlan, PlannerError> {
+    req.validate()?;
+
+    let total_layers = u64::try_from(req.total_layers).map_err(|_| PlannerError::Overflow {
+        term: "total_layers",
+    })?;
+    let kv_cache_bytes = budget::kv_cache_bytes(req)?;
+
+    // Placement selection: the largest feasible GPU layer count `g` in
+    // 1..=total_layers, then the CPU-only fallback `g == 0`. `MANUAL` pins
+    // `g` to `manual_gpu_layers` and applies the same budget rules
+    // (RT-MEM-007). `limiting` names the resource that ruled placement out
+    // when nothing fits.
+    let mut selected: Option<u64>;
+    let mut limiting: Option<&'static str> = None;
+    let mut manual_gpu_report: Option<u64> = None;
+    if req.runtime_profile == "MANUAL" {
+        let g =
+            u64::try_from(req.manual_gpu_layers.expect("validated in-range")).map_err(|_| {
+                PlannerError::Overflow {
+                    term: "manual_gpu_layers",
+                }
+            })?;
+        if g == 0 {
+            selected = budget::cpu_placement_fits(req)?.then_some(0);
+        } else if budget::gpu_placement_fits(req, g)? {
+            selected = Some(g);
+        } else {
+            selected = None;
+            limiting = Some(
+                if budget::vram_required_bytes(req, g)? > req.total_memory_bytes {
+                    LIMITING_RESOURCE_GPU_MEMORY
+                } else {
+                    LIMITING_RESOURCE_HOST_MEMORY
+                },
+            );
+            manual_gpu_report = Some(g);
+        }
+    } else {
+        selected = None;
+        for g in (1..=total_layers).rev() {
+            if budget::gpu_placement_fits(req, g)? {
+                selected = Some(g);
+                break;
+            }
+        }
+        if selected.is_none() && budget::cpu_placement_fits(req)? {
+            selected = Some(0);
+        }
+        if selected.is_none() {
+            limiting = Some(LIMITING_RESOURCE_HOST_MEMORY);
+        }
+    }
+
+    // Digests first: an invalid digest input fails closed before any plan is
+    // assembled (RT-ADM-003; the rule-6 integer limit is reported, not
+    // hashed).
+    let hardware_snapshot_digest = HardwareSnapshotInput {
+        compute_capability: req.compute_capability.clone(),
+        driver_version: req.driver_version.clone(),
+        gpu_uuid: req.gpu_uuid.clone(),
+        total_memory_bytes: req.total_memory_bytes,
+    }
+    .hardware_snapshot_digest()?;
+
+    let gpu_layers: u64;
+    let cpu_layers: u64;
+    let execution_class: &'static str;
+    let backend: &'static str;
+    let estimated_peak_vram_bytes: u64;
+    let estimated_peak_ram_bytes: u64;
+    let workspace_bytes: u64;
+    let warnings: Vec<AdvisoryWarning>;
+
+    match selected {
+        Some(g) => {
+            gpu_layers = g;
+            cpu_layers = total_layers - g;
+            estimated_peak_vram_bytes = budget::vram_required_bytes(req, g)?;
+            estimated_peak_ram_bytes = budget::ram_required_bytes(req, g)?;
+            workspace_bytes = if g == 0 {
+                0
+            } else {
+                budget::BACKEND_WORKSPACE_BYTES
+            };
+            limiting = None;
+            warnings = Vec::new();
+            if g == 0 {
+                execution_class = EXECUTION_CLASS_CPU_RAM;
+                backend = BACKEND_ROUTE_CPU;
+            } else if g == total_layers {
+                execution_class = EXECUTION_CLASS_FULL_GPU;
+                backend = BACKEND_ROUTE_CUDA;
+            } else {
+                execution_class = EXECUTION_CLASS_GPU_RAM_HYBRID;
+                backend = BACKEND_ROUTE_CUDA;
+            }
+        }
+        None => {
+            // NOT_RUNNABLE: no placement fits. A rejected `MANUAL` GPU
+            // placement reports its own budget terms; every other case
+            // reports the CPU-shaped budget (the constraint that failed).
+            gpu_layers = manual_gpu_report.unwrap_or(0);
+            cpu_layers = total_layers - gpu_layers;
+            estimated_peak_vram_bytes = budget::vram_required_bytes(req, gpu_layers)?;
+            estimated_peak_ram_bytes = budget::ram_required_bytes(req, gpu_layers)?;
+            workspace_bytes = if gpu_layers == 0 {
+                0
+            } else {
+                budget::BACKEND_WORKSPACE_BYTES
+            };
+            execution_class = EXECUTION_CLASS_NOT_RUNNABLE;
+            backend = BACKEND_ROUTE_NONE;
+            warnings = if manual_gpu_report.is_some() {
+                Vec::new()
+            } else {
+                remediation_warnings(req)?
+            };
+        }
+    }
+
+    let plan_digest = PlanDigestInput {
+        model_revision: req.model_revision.clone(),
+        runtime_profile: req.runtime_profile.clone(),
+        hardware_snapshot_digest: hardware_snapshot_digest.clone(),
+        capability_matrix_revision: req.capability_matrix_revision.clone(),
+        kv_format: req.kv_format.clone(),
+        slots: req.slots,
+        context_limit: req.context_limit_tokens,
+        micro_batch: req.micro_batch,
+        backend_route: backend.to_string(),
+    }
+    .plan_digest()?;
+
+    let created = rfc3339_utc(created_at);
+
+    Ok(AdmissionPlan {
+        plan_id: uuid::Uuid::new_v4().to_string(),
+        plan_digest,
+        model_revision: req.model_revision.clone(),
+        runtime_profile: req.runtime_profile.clone(),
+        execution_class,
+        backend,
+        hardware_snapshot_digest,
+        capability_matrix_revision: req.capability_matrix_revision.clone(),
+        gpu_layers,
+        cpu_layers,
+        estimated_peak_vram_bytes,
+        estimated_peak_ram_bytes,
+        kv_cache_bytes,
+        workspace_bytes,
+        slots: req.slots,
+        context_limit_tokens: req.context_limit_tokens,
+        quality_changes: Vec::new(),
+        warnings,
+        limiting_resource: limiting,
+        created_at: created,
+    })
+}
+
+/// AC-006 remediation: when no placement fits, check in closed form whether
+/// reducing `slots` to 1 or the context limit to 1 would make the CPU-only
+/// placement feasible, and report the first such reduction as a structured
+/// warning. When neither reduction helps, there is no safe remediation and
+/// the warning list stays empty.
+fn remediation_warnings(req: &DryRunRequest) -> Result<Vec<AdvisoryWarning>, PlannerError> {
+    if req.slots > 1 {
+        let mut reduced = req.clone();
+        reduced.slots = 1;
+        if budget::cpu_placement_fits(&reduced)? {
+            return Ok(vec![AdvisoryWarning {
+                suggestion_kind: "reduce_slots".to_string(),
+                field: "slots".to_string(),
+                target_value: "1".to_string(),
+                expected_effect: format!(
+                    "CPU-only placement fits host memory with 1 slot (KV cache shrinks from {} to {} bytes)",
+                    budget::kv_cache_bytes(req)?,
+                    budget::kv_cache_bytes(&reduced)?
+                ),
+                kb_id: String::new(),
+            }]);
+        }
+    }
+    if req.context_limit_tokens > 1 {
+        let mut reduced = req.clone();
+        reduced.context_limit_tokens = 1;
+        if budget::cpu_placement_fits(&reduced)? {
+            return Ok(vec![AdvisoryWarning {
+                suggestion_kind: "reduce_context".to_string(),
+                field: "context_limit_tokens".to_string(),
+                target_value: "1".to_string(),
+                expected_effect: format!(
+                    "CPU-only placement fits host memory with a 1-token context limit (KV cache shrinks from {} to {} bytes)",
+                    budget::kv_cache_bytes(req)?,
+                    budget::kv_cache_bytes(&reduced)?
+                ),
+                kb_id: String::new(),
+            }]);
+        }
+    }
+    Ok(Vec::new())
+}

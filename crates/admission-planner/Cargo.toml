@@ -1,0 +1,14 @@
+[package]
+name = "okaki-admission-planner"
+description = "Dry-run admission planner (PR-031; RT-ADM-001/002/003, NFR-P-007, AC-003..006, design §6.1-§6.3)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+okaki-plan-digest = { path = "../plan-digest", version = "0.0.0" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { version = "1.12", features = ["v4"] }
