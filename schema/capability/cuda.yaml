@@ -5,7 +5,7 @@
 # filled from measured results (M5 kernels, M13 certification), never guessed.
 schema_version: "0.1"
 backend: cuda
-matrix_revision: "0.1-m0-skeleton"
+matrix_revision: "0.2-m5-kernels-i"
 runtime_profiles: [EXACT, BALANCED, TURBO]
 rows:
   - operation: gemm
@@ -20,9 +20,13 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: dequantization
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-036: project kernel with a portable scalar reference implementation
+    # (engine/kernels); the CUDA body lands behind the backend seam and is
+    # validated against the reference (RT-OP-007). Measurement fields stay
+    # pending until certified on the target GPU.
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: quantized -> f32
+    quant_formats: [q4_k]
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
@@ -108,9 +112,11 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: logits_processing
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-036: temperature scaling + allowed-token masking, project kernel
+    # (portable scalar reference; CUDA body lands behind the backend seam).
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: f32
+    quant_formats: n/a (fp32 logits path)
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
