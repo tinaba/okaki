@@ -36,6 +36,8 @@ namespace core = okaki::core;
 namespace gpu = okaki::gpu;
 using okaki::engine::DiagnosticsServiceImpl;
 using okaki::engine::EngineRuntimeState;
+using okaki::engine::GenerationSlot;
+using okaki::engine::InferenceServiceImpl;
 using okaki::engine::LifecycleServiceImpl;
 
 namespace {
