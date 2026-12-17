@@ -14,13 +14,14 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 
 namespace okaki::backend {
 
 /// Vendor-neutral outcome class shared by every backend operation.
-enum class SeamError {
+enum class SeamError : std::uint8_t {
   kOk = 0,
   /// An argument (size, device index, pointer) is outside the valid range.
   kInvalidArgument,
