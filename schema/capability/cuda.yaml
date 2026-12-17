@@ -5,7 +5,7 @@
 # filled from measured results (M5 kernels, M13 certification), never guessed.
 schema_version: "0.1"
 backend: cuda
-matrix_revision: "0.3-m5-kernels-ii"
+matrix_revision: "0.4-m5-kernels-iii"
 runtime_profiles: [EXACT, BALANCED, TURBO]
 rows:
   - operation: gemm
@@ -62,9 +62,12 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: attention
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-038: project kernel (portable scalar reference: scaled
+    # dot-product over cached K/V for a single head); CUDA body via
+    # backend seam.
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: f32
+    quant_formats: n/a (f32 attention path)
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
@@ -99,9 +102,11 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: kv_cache_read
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-038: project kernel (portable scalar reference, contiguous
+    # row-major layout); CUDA body via backend seam.
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: f32
+    quant_formats: n/a (f32 KV path)
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
@@ -110,9 +115,11 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: kv_cache_write
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-038: project kernel (portable scalar reference, contiguous
+    # row-major layout); CUDA body via backend seam.
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: f32
+    quant_formats: n/a (f32 KV path)
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
