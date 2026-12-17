@@ -1,6 +1,6 @@
 use axum::routing::post;
 use axum::{
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::Response,
@@ -9,12 +9,13 @@ use axum::{
 };
 use errors::{codes, ErrorCode, OkakiError};
 use fs2::FileExt;
-use okaki_admission_planner::{evaluate_plan, AdmissionPlan, DryRunRequest};
+use okaki_admission_planner::{evaluate_plan, AdmissionPlan, AdvisoryWarning, DryRunRequest};
 use okaki_config::{load_default, validate_bind, RootConfig};
 use okaki_proto::engine::v1::EngineState;
 use okaki_supervisor::{
     now_unix_ms, AuditSink, EngineStatus, Supervisor, SupervisorConfig, SupervisorPhase,
 };
+use plan_history::{PlanHistoryStore, PlanSummary};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,6 +28,8 @@ use std::{
 };
 use tokio::net::TcpListener;
 use uuid::Uuid;
+
+mod plan_history;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 struct ServiceStatus {
@@ -414,14 +417,19 @@ async fn admin_engine_reset(
     Ok(Json(serde_json::json!({ "status": "reset_requested" })))
 }
 
-/// Dry-run admission planning (PR-031, RT-ADM-001..003). Strictly
-/// side-effect free: no state, registry, audit, or engine interaction.
-/// Every failure mode — malformed JSON, missing or unknown fields,
-/// out-of-range literals, planner rejections — is reported as the
-/// registry-coded OKK-ADM-0002 with HTTP 422 (RT-ADMGT-004) and changes
-/// nothing, so the body is parsed manually instead of via the `Json`
-/// extractor (whose rejection would lose the error code).
+/// Dry-run admission planning (PR-031, RT-ADM-001..003) with plan-history
+/// persistence (PR-032, RT-ADM-008, PM-03). Still free of admission,
+/// registry, audit, and engine interaction: the only durable effect is the
+/// plan-history record that makes the plan and its structured advisories
+/// auditable. Every planner failure mode — malformed JSON, missing or
+/// unknown fields, out-of-range literals, planner rejections — is reported
+/// as the registry-coded OKK-ADM-0002 with HTTP 422 (RT-ADMGT-004) and
+/// changes nothing, so the body is parsed manually instead of via the `Json`
+/// extractor (whose rejection would lose the error code). A plan that cannot
+/// be persisted is withheld fail-closed as OKK-ADM-0003 instead of being
+/// returned without its audit trail.
 async fn admin_admission_dry_run(
+    State(store): State<Arc<Mutex<PlanHistoryStore>>>,
     body: axum::body::Bytes,
 ) -> Result<Json<AdmissionPlan>, (StatusCode, Json<ApiError>)> {
     let rejected = |message: String| {
@@ -435,12 +443,106 @@ async fn admin_admission_dry_run(
     };
     let req: DryRunRequest = serde_json::from_slice(&body)
         .map_err(|err| rejected(format!("invalid request body: {err}")))?;
-    evaluate_plan(&req)
-        .map(Json)
-        .map_err(|err| rejected(err.to_string()))
+    let plan = evaluate_plan(&req).map_err(|err| rejected(err.to_string()))?;
+    let plan_json = serde_json::to_string(&plan).map_err(|err| {
+        plan_history::http_error(&OkakiError::new(
+            ErrorCode(codes::OKK_ADM_0003),
+            format!("failed to serialize admission plan: {err}"),
+        ))
+    })?;
+    store
+        .lock()
+        .unwrap()
+        .record_plan(&plan, &req.model_id, &plan_json)
+        .map_err(|err| plan_history::http_error(&err))?;
+    Ok(Json(plan))
 }
 
-fn app_router(state: AppState) -> Router {
+/// Recorded dry-run plans, newest first (PR-032).
+async fn admin_admission_plans(
+    State(store): State<Arc<Mutex<PlanHistoryStore>>>,
+) -> Result<Json<Vec<PlanSummary>>, (StatusCode, Json<ApiError>)> {
+    store
+        .lock()
+        .unwrap()
+        .list_plans()
+        .map(Json)
+        .map_err(|err| plan_history::http_error(&err))
+}
+
+/// One recorded plan with its structured advisories, keyed by plan id
+/// (PR-032).
+async fn admin_admission_plan_detail(
+    State(store): State<Arc<Mutex<PlanHistoryStore>>>,
+    Path(plan_id): Path<String>,
+) -> Result<Json<PlanDetailResponse>, (StatusCode, Json<ApiError>)> {
+    let record = store
+        .lock()
+        .unwrap()
+        .get_plan(&plan_id)
+        .map_err(|err| plan_history::http_error(&err))?;
+    let Some(record) = record else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ApiError {
+                code: codes::OKK_ADM_0004,
+                message: format!("no admission plan with plan_id {plan_id} in the plan history"),
+            }),
+        ));
+    };
+    let plan_payload: serde_json::Value =
+        serde_json::from_str(&record.plan_json).map_err(|err| {
+            plan_history::http_error(&OkakiError::new(
+                ErrorCode(codes::OKK_ADM_0003),
+                format!("persisted plan JSON is unreadable: {err}"),
+            ))
+        })?;
+    Ok(Json(PlanDetailResponse {
+        plan_id: record.plan_id,
+        created_at: record.created_at,
+        model_id: record.model_id,
+        model_revision: record.model_revision,
+        execution_class: record.execution_class,
+        backend: record.backend,
+        limiting_resource: record.limiting_resource,
+        plan_digest: record.plan_digest,
+        advisories: record.advisories,
+        plan: plan_payload,
+    }))
+}
+
+/// One recorded plan with its structured advisories (PR-032). The
+/// `advisories` array is serialized from the typed `AdvisoryWarning`
+/// fields — declaration order, compact — so the bytes are exactly the
+/// canonical renderer output `okakictl` prints for the same record (PM-03).
+/// A `serde_json::Value` intermediary would re-sort keys and break that
+/// byte-identity, hence the typed response struct.
+#[derive(Serialize)]
+struct PlanDetailResponse {
+    plan_id: String,
+    created_at: String,
+    model_id: String,
+    model_revision: String,
+    execution_class: String,
+    backend: String,
+    limiting_resource: Option<String>,
+    plan_digest: String,
+    advisories: Vec<AdvisoryWarning>,
+    plan: serde_json::Value,
+}
+
+/// Admission routes carry only the plan-history store: no supervisor,
+/// registry, or audit handle, so the surface cannot touch admission or
+/// engine state (design §6.2).
+fn admission_router(store: Arc<Mutex<PlanHistoryStore>>) -> Router {
+    Router::new()
+        .route("/dry-run", post(admin_admission_dry_run))
+        .route("/plans", get(admin_admission_plans))
+        .route("/plans/{plan_id}", get(admin_admission_plan_detail))
+        .with_state(store)
+}
+
+fn app_router(state: AppState, plan_history: Arc<Mutex<PlanHistoryStore>>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
@@ -448,8 +550,8 @@ fn app_router(state: AppState) -> Router {
         .route("/admin/v1/health", get(admin_health))
         .route("/admin/v1/status", get(admin_status))
         .route("/admin/v1/engine/reset", post(admin_engine_reset))
-        .route("/admin/v1/admission/dry-run", post(admin_admission_dry_run))
         .with_state(state)
+        .nest("/admin/v1/admission", admission_router(plan_history))
         .layer(middleware::from_fn(correlation_id_middleware))
 }
 
@@ -509,6 +611,12 @@ async fn run() -> Result<(), OkakiError> {
 
     let _startup_lock = StartupLock::acquire("okaki")?;
     let audit_store = Arc::new(Mutex::new(AuditStore::open(&default_audit_path())?));
+    // Admission plan history (PR-032): dry-run plans and their structured
+    // advisories are persisted here; opening is fail-closed like the audit
+    // store so the daemon never serves an unrecorded-plan surface.
+    let plan_history = Arc::new(Mutex::new(PlanHistoryStore::open(
+        &default_state_dir().join("plan-history.db"),
+    )?));
     audit_store
         .lock()
         .unwrap()
@@ -611,15 +719,18 @@ async fn run() -> Result<(), OkakiError> {
         config.service.bind
     );
 
-    axum::serve(listener, app_router(state).into_make_service())
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(|e| {
-            OkakiError::new(
-                ErrorCode(codes::OKK_SRV_OVERLOADED),
-                format!("http shell failed: {e}"),
-            )
-        })?;
+    axum::serve(
+        listener,
+        app_router(state, plan_history).into_make_service(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .map_err(|e| {
+        OkakiError::new(
+            ErrorCode(codes::OKK_SRV_OVERLOADED),
+            format!("http shell failed: {e}"),
+        )
+    })?;
 
     // Graceful shutdown order (PR-021): engine stops before the control
     // plane finishes tearing down.
@@ -761,7 +872,30 @@ mod tests {
     // The dry-run route is deliberately stateless: no supervisor, audit, or
     // registry handle exists on its path, so it cannot mutate anything.
     fn dry_run_router() -> Router {
-        Router::new().route("/admin/v1/admission/dry-run", post(admin_admission_dry_run))
+        admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())))
+    }
+
+    /// Admission router nested at its production prefix, with a fresh
+    /// in-memory plan-history store, for full-URI tests (PR-032).
+    fn admission_test_router(store: Arc<Mutex<PlanHistoryStore>>) -> Router {
+        Router::new().nest("/admin/v1/admission", admission_router(store))
+    }
+
+    async fn get_json(router: Router, uri: &str) -> (StatusCode, serde_json::Value) {
+        let response = router
+            .oneshot(
+                axum::http::Request::get(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        (status, payload)
     }
 
     async fn post_dry_run(body: serde_json::Value) -> (StatusCode, serde_json::Value) {
@@ -900,5 +1034,197 @@ mod tests {
             .unwrap();
         let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(payload["code"], "OKK-ADM-0002");
+    }
+
+    // --- PR-032: structured advisories, plan history, canonical rendering --
+
+    /// A request that the planner rejects NOT_RUNNABLE while emitting a
+    /// reduce-slots advisory: tiny KV cache (8 MiB/token) with 64 GiB
+    /// available host memory makes the KV budget the limiting resource.
+    fn not_runnable_dry_run_body() -> serde_json::Value {
+        let mut body = dry_run_body();
+        body["available_host_memory_bytes"] = serde_json::json!(68719476736i64);
+        body["kv_bytes_per_slot_token"] = serde_json::json!(8388608);
+        body
+    }
+
+    #[tokio::test]
+    async fn dry_run_advisories_round_trip_with_all_structured_fields() {
+        // RT-ADM-008 / PM-03: the emitted advisory is persisted with all
+        // five structured fields and reads back identically from the plan
+        // history.
+        let router =
+            admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())));
+
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::post("/admin/v1/admission/dry-run")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        not_runnable_dry_run_body().to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let plan: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let plan_id = plan["plan_id"].as_str().expect("plan_id").to_string();
+
+        let (status, listed) = get_json(router.clone(), "/admin/v1/admission/plans").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["plan_id"], plan_id);
+        assert_eq!(listed[0]["advisory_count"], 1);
+
+        let (status, detail) =
+            get_json(router, &format!("/admin/v1/admission/plans/{plan_id}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            detail["advisories"].as_array().unwrap().len(),
+            1,
+            "one reduce-slots advisory expected"
+        );
+        let advisory = &detail["advisories"][0];
+        assert_eq!(advisory["suggestion_kind"], "reduce_slots");
+        assert_eq!(advisory["field"], "slots");
+        assert_eq!(
+            advisory["target_value"], "1",
+            "target_value carries the structured reduction target"
+        );
+        assert!(advisory["expected_effect"]
+            .as_str()
+            .unwrap()
+            .contains("KV cache shrinks"));
+        assert_eq!(
+            advisory["kb_id"], "",
+            "planner remediation carries no KB id yet"
+        );
+        // The persisted plan payload must equal the returned plan, advisory
+        // warnings included (design §6.2: plan history is the audit trail).
+        assert_eq!(detail["plan"]["plan_id"], plan_id);
+        assert_eq!(detail["plan"]["warnings"], plan["warnings"]);
+    }
+
+    #[tokio::test]
+    async fn plan_detail_renders_advisories_identically_to_the_canonical_renderer() {
+        // PM-03: the API's advisories payload is byte-identical to the
+        // canonical renderer output that okakictl prints for the same
+        // record — no prose, same key order, same compact encoding.
+        let router =
+            admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())));
+
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::post("/admin/v1/admission/dry-run")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        not_runnable_dry_run_body().to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let plan: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let plan_id = plan["plan_id"].as_str().expect("plan_id").to_string();
+
+        let (status, raw) = {
+            let response = router
+                .oneshot(
+                    axum::http::Request::get(format!("/admin/v1/admission/plans/{plan_id}"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (StatusCode::OK, String::from_utf8(bytes.to_vec()).unwrap())
+        };
+        assert_eq!(status, StatusCode::OK);
+
+        // The planner's canonical renderer, applied to the advisories the
+        // planner itself emits for this request, must appear verbatim in
+        // the stored detail payload.
+        let golden = include_str!(
+            "../../../crates/admission-planner/tests/golden/advisories_canonical.json"
+        );
+        let canonical = okaki_admission_planner::advisories_from_json(golden).unwrap();
+        assert_eq!(
+            okaki_admission_planner::canonical_advisories_json(&canonical),
+            golden,
+            "golden fixture must equal canonical renderer output"
+        );
+
+        let advisories: Vec<AdvisoryWarning> = okaki_admission_planner::advisories_from_json(
+            &serde_json::to_string(&plan["warnings"]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(advisories.len(), 1);
+        let canonical_line = okaki_admission_planner::canonical_advisories_json(&advisories);
+        assert!(
+            raw.contains(&canonical_line),
+            "detail payload must embed the canonical advisories JSON verbatim; got: {raw}"
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_detail_unknown_id_fails_closed_with_registry_code() {
+        let router =
+            admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())));
+        let (status, payload) = get_json(router, "/admin/v1/admission/plans/no-such-plan").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(payload["code"], "OKK-ADM-0004");
+    }
+
+    #[tokio::test]
+    async fn dry_run_persistence_failure_is_fail_closed() {
+        // PM-03 / fail-closed: a plan that cannot be persisted must be
+        // withheld with OKK-ADM-0003, not returned without its audit trail.
+        let store = Arc::new(Mutex::new(PlanHistoryStore::open_in_memory()));
+        {
+            store
+                .lock()
+                .unwrap()
+                .connection()
+                .execute_batch("DROP TABLE advisories;")
+                .expect("drop advisories table");
+        }
+        let router = admission_test_router(store.clone());
+        let response = router
+            .oneshot(
+                axum::http::Request::post("/admin/v1/admission/dry-run")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        not_runnable_dry_run_body().to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["code"], "OKK-ADM-0003");
+        // The transaction rolled back: no plan row survived.
+        let guard = store.lock().unwrap();
+        let count: i64 = guard
+            .connection()
+            .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
+            .expect("count plans");
+        assert_eq!(count, 0);
     }
 }

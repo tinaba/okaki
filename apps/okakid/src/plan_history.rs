@@ -1,0 +1,286 @@
+//! Admission plan history persistence (PR-032).
+//!
+//! Design §6.1/§6.2 require dry-run plans — including rejected (`NOT_RUNNABLE`)
+//! plans — to be retained so their structured advisories (`{suggestion_kind,
+//! field, target_value, expected_effect, kb_id}`) stay auditable (PM-03).
+//! Advisories are persisted **per field** in explicit columns, not only inside
+//! the opaque plan JSON, so they can be read back and rendered through the
+//! shared canonical renderer (`okaki_admission_planner::canonical_advisories_json`)
+//! identically to the CLI.
+//!
+//! Persistence is fail-closed: a plan that cannot be recorded is never
+//! returned (`OKK-ADM-0003`), so a plan without an audit trail cannot leak
+//! out of the control plane.
+
+use crate::ApiError;
+use errors::{codes, ErrorCode, OkakiError};
+use okaki_admission_planner::AdvisoryWarning;
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::path::Path;
+
+/// A plan-history row summary (list endpoint).
+#[derive(Serialize)]
+pub struct PlanSummary {
+    pub plan_id: String,
+    pub created_at: String,
+    pub model_id: String,
+    pub model_revision: String,
+    pub execution_class: String,
+    pub backend: String,
+    pub limiting_resource: Option<String>,
+    pub plan_digest: String,
+    pub advisory_count: i64,
+}
+
+/// A full plan-history record (detail endpoint): summary fields plus the
+/// advisories reconstructed from their structured columns and the persisted
+/// Appendix A.3 plan JSON.
+#[derive(Serialize)]
+pub struct PlanRecord {
+    pub plan_id: String,
+    pub created_at: String,
+    pub model_id: String,
+    pub model_revision: String,
+    pub execution_class: String,
+    pub backend: String,
+    pub limiting_resource: Option<String>,
+    pub plan_digest: String,
+    pub advisories: Vec<AdvisoryWarning>,
+    pub plan_json: String,
+}
+
+pub struct PlanHistoryStore {
+    connection: Connection,
+}
+
+fn storage_error(context: &str, err: rusqlite::Error) -> OkakiError {
+    OkakiError::new(
+        ErrorCode(codes::OKK_ADM_0003),
+        format!("admission plan history {context}: {err}"),
+    )
+}
+
+/// Maps a storage failure to the fail-closed HTTP response (`OKK-ADM-0003`).
+pub(crate) fn http_error(err: &OkakiError) -> (axum::http::StatusCode, axum::Json<ApiError>) {
+    (
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        axum::Json(ApiError {
+            code: err.code.0,
+            message: err.message.clone(),
+        }),
+    )
+}
+
+impl PlanHistoryStore {
+    pub fn open(path: &Path) -> Result<Self, OkakiError> {
+        let connection = Connection::open(path).map_err(|e| {
+            storage_error(&format!("failed to open database at {}", path.display()), e)
+        })?;
+        Self::initialize(connection)
+    }
+
+    /// In-memory store for unit tests (same schema, no filesystem).
+    #[cfg(test)]
+    pub(crate) fn open_in_memory() -> Self {
+        Self::initialize(Connection::open_in_memory().expect("in-memory database"))
+            .expect("in-memory plan-history schema")
+    }
+
+    /// Underlying connection, for tests that corrupt the schema to exercise
+    /// the fail-closed persistence path.
+    #[cfg(test)]
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    fn initialize(connection: Connection) -> Result<Self, OkakiError> {
+        connection
+            .execute_batch(
+                r#"
+            CREATE TABLE IF NOT EXISTS plans (
+                plan_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                model_revision TEXT NOT NULL,
+                execution_class TEXT NOT NULL,
+                backend TEXT NOT NULL,
+                limiting_resource TEXT,
+                plan_digest TEXT NOT NULL,
+                plan_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS advisories (
+                plan_id TEXT NOT NULL REFERENCES plans(plan_id),
+                idx INTEGER NOT NULL,
+                suggestion_kind TEXT NOT NULL,
+                field TEXT NOT NULL,
+                target_value TEXT NOT NULL,
+                expected_effect TEXT NOT NULL,
+                kb_id TEXT NOT NULL,
+                PRIMARY KEY (plan_id, idx)
+            );
+            "#,
+            )
+            .map_err(|e| storage_error("failed to create plan-history schema", e))?;
+        Ok(Self { connection })
+    }
+
+    /// Records one dry-run plan (accepted or `NOT_RUNNABLE`) with all of its
+    /// structured advisory fields, atomically. Fails closed as `OKK-ADM-0003`
+    /// without leaving a partial row behind.
+    pub fn record_plan(
+        &self,
+        plan: &okaki_admission_planner::AdmissionPlan,
+        model_id: &str,
+        plan_json: &str,
+    ) -> Result<(), OkakiError> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|e| storage_error("failed to begin transaction", e))?;
+        tx.execute(
+            "INSERT INTO plans (plan_id, created_at, model_id, model_revision, execution_class, \
+             backend, limiting_resource, plan_digest, plan_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                plan.plan_id,
+                plan.created_at,
+                model_id,
+                plan.model_revision,
+                plan.execution_class,
+                plan.backend,
+                plan.limiting_resource,
+                plan.plan_digest,
+                plan_json,
+            ],
+        )
+        .map_err(|e| storage_error("failed to insert plan", e))?;
+        for (idx, advisory) in plan.warnings.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO advisories (plan_id, idx, suggestion_kind, field, target_value, \
+                 expected_effect, kb_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    plan.plan_id,
+                    idx as i64,
+                    advisory.suggestion_kind,
+                    advisory.field,
+                    advisory.target_value,
+                    advisory.expected_effect,
+                    advisory.kb_id,
+                ],
+            )
+            .map_err(|e| storage_error("failed to insert advisories", e))?;
+        }
+        tx.commit()
+            .map_err(|e| storage_error("failed to commit plan record", e))?;
+        Ok(())
+    }
+
+    /// Recorded plans, newest first (insertion order).
+    pub fn list_plans(&self) -> Result<Vec<PlanSummary>, OkakiError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT p.plan_id, p.created_at, p.model_id, p.model_revision, \
+                 p.execution_class, p.backend, p.limiting_resource, p.plan_digest, \
+                 (SELECT COUNT(*) FROM advisories a WHERE a.plan_id = p.plan_id) \
+                 FROM plans p ORDER BY p.rowid DESC",
+            )
+            .map_err(|e| storage_error("failed to prepare plan list", e))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(PlanSummary {
+                    plan_id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    model_id: row.get(2)?,
+                    model_revision: row.get(3)?,
+                    execution_class: row.get(4)?,
+                    backend: row.get(5)?,
+                    limiting_resource: row.get(6)?,
+                    plan_digest: row.get(7)?,
+                    advisory_count: row.get(8)?,
+                })
+            })
+            .map_err(|e| storage_error("failed to read plan list", e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| storage_error("failed to read plan list", e))
+    }
+
+    /// The full record for one plan id, with advisories reconstructed from
+    /// their structured columns (rendering then matches the canonical form
+    /// byte-for-byte).
+    pub fn get_plan(&self, plan_id: &str) -> Result<Option<PlanRecord>, OkakiError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT plan_id, created_at, model_id, model_revision, execution_class, \
+                 backend, limiting_resource, plan_digest, plan_json FROM plans \
+                 WHERE plan_id = ?1",
+            )
+            .map_err(|e| storage_error("failed to prepare plan lookup", e))?;
+        let mut rows = statement
+            .query(params![plan_id])
+            .map_err(|e| storage_error("failed to look up plan", e))?;
+        let Some(found) = rows
+            .next()
+            .map_err(|e| storage_error("failed to look up plan", e))?
+        else {
+            return Ok(None);
+        };
+        let record = PlanRecord {
+            plan_id: found
+                .get(0)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            created_at: found
+                .get(1)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            model_id: found
+                .get(2)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            model_revision: found
+                .get(3)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            execution_class: found
+                .get(4)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            backend: found
+                .get(5)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            limiting_resource: found
+                .get(6)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            plan_digest: found
+                .get(7)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            plan_json: found
+                .get(8)
+                .map_err(|e| storage_error("failed to read plan", e))?,
+            advisories: Vec::new(),
+        };
+        let mut advisory_statement = self
+            .connection
+            .prepare(
+                "SELECT suggestion_kind, field, target_value, expected_effect, kb_id \
+                 FROM advisories WHERE plan_id = ?1 ORDER BY idx",
+            )
+            .map_err(|e| storage_error("failed to prepare advisory lookup", e))?;
+        let advisory_rows = advisory_statement
+            .query_map(params![record.plan_id], |row| {
+                Ok(AdvisoryWarning {
+                    suggestion_kind: row.get(0)?,
+                    field: row.get(1)?,
+                    target_value: row.get(2)?,
+                    expected_effect: row.get(3)?,
+                    kb_id: row.get(4)?,
+                })
+            })
+            .map_err(|e| storage_error("failed to read advisories", e))?;
+        let advisories = advisory_rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| storage_error("failed to read advisories", e))?;
+        Ok(Some(PlanRecord {
+            advisories,
+            ..record
+        }))
+    }
+}
