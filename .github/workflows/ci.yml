@@ -551,6 +551,11 @@ jobs:
         run: |
           cmake -S engine -B build-numerical -DCMAKE_BUILD_TYPE=Release
           cmake --build build-numerical --target okaki_numerical_runner
+      - name: Install pyyaml
+        # The coverage hook parses the capability matrix with the same YAML
+        # parser scripts/validate_matrix.py uses; a line-scanning parser
+        # would silently drop valid rows (review finding on PR #185).
+        run: python3 -m pip install --break-system-packages pyyaml
       - name: Run reference vectors + matrix coverage hook
         # RT-OP-007 / AC-008 / design §4.2: expected outputs come from the
         # independent Python reference in tests/numerical/gen_reference_vectors.py.

@@ -98,18 +98,36 @@ def run_runner(runner: Path, target: Path) -> int:
 
 
 def parse_matrix_operations(matrix: Path) -> list[str]:
-    """Extracts ``- operation: <name>`` rows without a YAML dependency.
+    """Extracts the ``rows`` operation names from the capability matrix.
 
-    The matrix schema is validated separately (scripts/validate_matrix.py);
-    this driver only needs the row names for the coverage mapping.
+    Parses with PyYAML -- the same parser ``scripts/validate_matrix.py``
+    uses -- so any valid YAML formatting of the ``rows`` list is honoured.
+    A line-scanning parser would silently drop rows whose list marker sits
+    on its own line, and a dropped row makes the coverage gate pass while
+    that operation has no passing vectors. Missing PyYAML is therefore a
+    harness error (exit 2), never a silent skip.
     """
     if not matrix.is_file():
         fail(f"capability matrix not found: {matrix}")
+    try:
+        import yaml
+    except ImportError:
+        fail("PyYAML is required to read the capability matrix "
+             "(python3 -m pip install pyyaml)")
+    try:
+        with matrix.open(encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+    except (OSError, yaml.YAMLError) as exc:
+        fail(f"cannot parse {matrix}: {exc}")
     ops: list[str] = []
-    for line in matrix.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("- operation:"):
-            ops.append(stripped.split(":", 1)[1].strip())
+    rows = doc.get("rows") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        fail(f"{matrix} has no 'rows' list")
+    for row in rows:
+        name = row.get("operation") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            fail(f"{matrix} contains a row without an 'operation' name")
+        ops.append(name.strip())
     if not ops:
         fail(f"no operation rows found in {matrix}")
     return ops

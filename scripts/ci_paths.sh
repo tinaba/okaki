@@ -49,7 +49,10 @@ pattern_for() {
     conformance) printf '%s\n' '^tests/conformance/|^schema/|^docs/references/|^engine/core/' ;;
     # tests/numerical/ is the driver + vectors; engine/kernels/ holds the
     # runner and the kernels it proves, so either side must re-run the suite.
-    numerical) printf '%s\n' '^tests/numerical/|^engine/kernels/|^schema/capability/' ;;
+    # The top-level engine CMakeLists registers the kernels subdirectory: if
+    # a build refactor drops that registration, ctest would silently run
+    # without the numerical runner, so changes there re-run the suite too.
+    numerical) printf '%s\n' '^tests/numerical/|^engine/kernels/|^engine/CMakeLists\.txt$|^schema/capability/' ;;
     docs)    printf '%s\n' '^docs/requirements\.md$|^scripts/(validate_requirements\.py|pr_policy\.sh)$' ;;
     ci)      printf '%s\n' "^\.github/workflows/${workflow}\.yml$|^scripts/ci_paths\.sh$" ;;
     *)       printf 'unknown area: %s\n' "$1" >&2; exit 2 ;;
