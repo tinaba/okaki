@@ -82,6 +82,24 @@ class IEvent {
   virtual SeamError synchronize() noexcept = 0;
 };
 
+struct GemmKey;  // defined in okaki/backend/gemm.h (forward decl breaks the cycle)
+
+/// GEMM execution surface (RT-BE-003). Implementations live behind the seam
+/// inside backend adapters; the runtime core never sees vendor types
+/// (ARC-003/004). Ownership of the operand pointers stays with the caller;
+/// the GEMM is enqueued on the caller's stream and completes before the
+/// caller's next synchronization point.
+class IGemm {
+ public:
+  virtual ~IGemm() = default;
+
+  /// D = alpha * op(A) * op(B) + beta * C with alpha = 1, beta = 0 and
+  /// C = D (the inference GEMM form). Pointers are device-resident and
+  /// non-null; `stream` orders the operation.
+  virtual SeamError matmul(const GemmKey& key, const void* a, const void* b, void* d,
+                           IStream& stream) noexcept = 0;
+};
+
 /// One GPU backend instance (device context + allocation + stream/event
 /// services). Exactly one active instance exists in the first release
 /// (design §2); the factory that builds an adapter lives with the adapter,
@@ -111,6 +129,14 @@ class IBackend {
 
   /// Block until all work submitted through this backend has completed.
   virtual SeamError synchronize() noexcept = 0;
+
+  /// Create the backend's GEMM surface (RT-BE-003). Backends without a GEMM
+  /// implementation report kUnsupported rather than exposing a degraded
+  /// surface; adapters that serve GEMM override this (design §4.2).
+  virtual SeamError create_gemm(std::unique_ptr<IGemm>& out) noexcept {
+    out.reset();
+    return SeamError::kUnsupported;
+  }
 };
 
 }  // namespace okaki::backend
