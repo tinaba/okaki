@@ -50,6 +50,28 @@ pub struct PlanRecord {
     pub plan_json: String,
 }
 
+/// The single applied admission (PR-033, RT-ADM-004..007): the durable
+/// proof that admission succeeded and that a model load is permitted (the
+/// RT-ADM-006 gate). The control plane runs one active model instance, so
+/// at most one admission is applied at a time; applying another plan (or
+/// failing revalidation of the applied plan) invalidates the previous one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppliedAdmission {
+    pub plan_id: String,
+    pub applied_at: String,
+    pub model_id: String,
+    pub model_revision: String,
+    pub plan_digest: String,
+    pub execution_class: String,
+    pub backend: String,
+    /// GPU offload layer count at apply time (RT-ADM-007 invalidation key).
+    pub gpu_layers: i64,
+    /// Invalidation keys of RT-ADM-007: slots, context limit, KV format.
+    pub slots: i64,
+    pub context_limit_tokens: i64,
+    pub kv_format: String,
+}
+
 /// Maximum number of plans retained in the history (design §6.2: the plan
 /// history is an audit aid, not an archive). Recording prunes the oldest
 /// plans beyond this cap in the same transaction, so an unbounded local
@@ -124,6 +146,20 @@ impl PlanHistoryStore {
                 expected_effect TEXT NOT NULL,
                 kb_id TEXT NOT NULL,
                 PRIMARY KEY (plan_id, idx)
+            );
+            CREATE TABLE IF NOT EXISTS applied_admissions (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                plan_id TEXT NOT NULL,
+                applied_at TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                model_revision TEXT NOT NULL,
+                plan_digest TEXT NOT NULL,
+                execution_class TEXT NOT NULL,
+                backend TEXT NOT NULL,
+                gpu_layers INTEGER NOT NULL,
+                slots INTEGER NOT NULL,
+                context_limit_tokens INTEGER NOT NULL,
+                kv_format TEXT NOT NULL
             );
             "#,
             )
@@ -213,6 +249,93 @@ impl PlanHistoryStore {
         )
         .map_err(|e| storage_error("failed to prune plans", e))?;
         Ok(())
+    }
+
+    /// Records the applied admission (PR-033), atomically replacing the
+    /// single active gate row. Returns the previously applied admission when
+    /// one existed: that admission is thereby invalidated (RT-ADM-007 — one
+    /// active model instance, so a new apply supersedes the old admission).
+    /// Fail-closed as `OKK-ADM-0003`: an admission that cannot be persisted
+    /// is never reported as applied.
+    pub fn record_applied(
+        &self,
+        admission: &AppliedAdmission,
+    ) -> Result<Option<AppliedAdmission>, OkakiError> {
+        let previous = self.get_applied()?;
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|e| storage_error("failed to begin apply transaction", e))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO applied_admissions (id, plan_id, applied_at, model_id, \
+             model_revision, plan_digest, execution_class, backend, gpu_layers, slots, \
+             context_limit_tokens, kv_format) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                admission.plan_id,
+                admission.applied_at,
+                admission.model_id,
+                admission.model_revision,
+                admission.plan_digest,
+                admission.execution_class,
+                admission.backend,
+                admission.gpu_layers,
+                admission.slots,
+                admission.context_limit_tokens,
+                admission.kv_format,
+            ],
+        )
+        .map_err(|e| storage_error("failed to record applied admission", e))?;
+        tx.commit()
+            .map_err(|e| storage_error("failed to commit applied admission", e))?;
+        Ok(previous)
+    }
+
+    /// The currently applied admission, if any (RT-ADM-006 gate read).
+    pub fn get_applied(&self) -> Result<Option<AppliedAdmission>, OkakiError> {
+        match self.connection.query_row(
+            "SELECT plan_id, applied_at, model_id, model_revision, plan_digest, \
+                 execution_class, backend, gpu_layers, slots, context_limit_tokens, \
+                 kv_format FROM applied_admissions WHERE id = 1",
+            [],
+            |row| {
+                Ok(AppliedAdmission {
+                    plan_id: row.get(0)?,
+                    applied_at: row.get(1)?,
+                    model_id: row.get(2)?,
+                    model_revision: row.get(3)?,
+                    plan_digest: row.get(4)?,
+                    execution_class: row.get(5)?,
+                    backend: row.get(6)?,
+                    gpu_layers: row.get(7)?,
+                    slots: row.get(8)?,
+                    context_limit_tokens: row.get(9)?,
+                    kv_format: row.get(10)?,
+                })
+            },
+        ) {
+            Ok(admission) => Ok(Some(admission)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(storage_error("failed to read applied admission", e)),
+        }
+    }
+
+    /// Invalidates the applied admission when it references `plan_id`
+    /// (RT-ADM-007: revalidation failure of the applied plan clears the
+    /// load gate). Returns the removed admission, or `None` when a different
+    /// admission is applied or none is.
+    pub fn invalidate_applied(
+        &self,
+        plan_id: &str,
+    ) -> Result<Option<AppliedAdmission>, OkakiError> {
+        let current = self.get_applied()?;
+        if !current.as_ref().is_some_and(|a| a.plan_id == plan_id) {
+            return Ok(None);
+        }
+        self.connection
+            .execute("DELETE FROM applied_admissions WHERE id = 1", [])
+            .map_err(|e| storage_error("failed to invalidate applied admission", e))?;
+        Ok(current)
     }
 
     /// Recorded plans, newest first (insertion order).

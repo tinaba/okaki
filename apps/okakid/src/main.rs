@@ -9,13 +9,15 @@ use axum::{
 };
 use errors::{codes, ErrorCode, OkakiError};
 use fs2::FileExt;
-use okaki_admission_planner::{evaluate_plan, AdmissionPlan, AdvisoryWarning, DryRunRequest};
+use okaki_admission_planner::{
+    evaluate_plan, rfc3339_utc, AdmissionPlan, AdvisoryWarning, DryRunRequest,
+};
 use okaki_config::{load_default, validate_bind, RootConfig};
 use okaki_proto::engine::v1::EngineState;
 use okaki_supervisor::{
     now_unix_ms, AuditSink, EngineStatus, Supervisor, SupervisorConfig, SupervisorPhase,
 };
-use plan_history::{PlanHistoryStore, PlanSummary};
+use plan_history::{AppliedAdmission, PlanHistoryStore, PlanSummary};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -533,12 +535,228 @@ struct PlanDetailResponse {
     plan: AdmissionPlan,
 }
 
+/// Apply request body (PR-033): the recorded plan to apply plus the fully
+/// observed revalidation inputs (design §6.2). The body is parsed manually
+/// like dry-run, so malformed input keeps the registry-coded `OKK-ADM-0002`.
+#[derive(Deserialize)]
+struct ApplyRequestBody {
+    plan_id: String,
+    request: DryRunRequest,
+}
+
+/// Successful apply response: the applied gate record plus the re-evaluated
+/// plan that reproduced the recorded digest.
+#[derive(Serialize)]
+struct ApplyResponse {
+    plan_id: String,
+    applied_at: String,
+    /// The previously applied admission invalidated by this apply
+    /// (RT-ADM-007), if one existed.
+    invalidated_plan_id: Option<String>,
+    plan: AdmissionPlan,
+}
+
+/// Apply a recorded admission plan (PR-033, RT-ADM-004..007, design §6.2):
+/// revalidation recomputes the plan from the currently observed inputs and
+/// the apply is rejected fail-closed unless it reproduces the recorded
+/// `plan_digest` (RT-ADM-005, `OKK-ADM-0006`), is still runnable with an
+/// unchanged placement (RT-ADM-004/007, `OKK-ADM-0005`), and belongs to the
+/// recorded model. Success records the single applied admission — the
+/// durable RT-ADM-006 load gate — superseding any previous admission.
+async fn admin_admission_apply(
+    State(store): State<Arc<Mutex<PlanHistoryStore>>>,
+    body: axum::body::Bytes,
+) -> Result<Json<ApplyResponse>, (StatusCode, Json<ApiError>)> {
+    let rejected = |code: &'static str, status: StatusCode, message: String| {
+        (status, Json(ApiError { code, message }))
+    };
+    let parsed: ApplyRequestBody = serde_json::from_slice(&body).map_err(|err| {
+        rejected(
+            codes::OKK_ADM_0002,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("invalid request body: {err}"),
+        )
+    })?;
+    let store = store.lock().unwrap();
+    let record = store
+        .get_plan(&parsed.plan_id)
+        .map_err(|err| plan_history::http_error(&err))?;
+    let Some(record) = record else {
+        return Err(rejected(
+            codes::OKK_ADM_0004,
+            StatusCode::NOT_FOUND,
+            format!(
+                "no admission plan with plan_id {} in the plan history",
+                parsed.plan_id
+            ),
+        ));
+    };
+    let recorded_plan: AdmissionPlan = serde_json::from_str(&record.plan_json).map_err(|err| {
+        plan_history::http_error(&OkakiError::new(
+            ErrorCode(codes::OKK_ADM_0003),
+            format!("persisted plan JSON is unreadable: {err}"),
+        ))
+    })?;
+    // Revalidation (RT-ADM-004): evaluate the observed inputs now. A planner
+    // rejection means the observed inputs themselves are invalid.
+    let fresh = evaluate_plan(&parsed.request).map_err(|err| {
+        rejected(
+            codes::OKK_ADM_0002,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            err.to_string(),
+        )
+    })?;
+    // The invalidation-aware rejection path: a failed revalidation of the
+    // plan that is currently applied clears the load gate (RT-ADM-007) so
+    // no model load can run against stale numbers.
+    let reject =
+        |store: &PlanHistoryStore, code: &'static str, status: StatusCode, message: String| {
+            let invalidated = store.invalidate_applied(&parsed.plan_id);
+            if let Err(err) = invalidated {
+                return plan_history::http_error(&err);
+            }
+            rejected(code, status, message)
+        };
+    if parsed.request.model_id != record.model_id {
+        return Err(reject(
+            &store,
+            codes::OKK_ADM_0005,
+            StatusCode::CONFLICT,
+            format!(
+                "apply request targets model {} but plan {} was recorded for model {}",
+                parsed.request.model_id, parsed.plan_id, record.model_id
+            ),
+        ));
+    }
+    // RT-ADM-005: digest mismatch rejects the plan.
+    if fresh.plan_digest != recorded_plan.plan_digest {
+        return Err(reject(
+            &store,
+            codes::OKK_ADM_0006,
+            StatusCode::CONFLICT,
+            format!(
+                "plan digest mismatch: observed inputs hash to {} but plan {} was recorded with {}",
+                fresh.plan_digest, parsed.plan_id, recorded_plan.plan_digest
+            ),
+        ));
+    }
+    // RT-ADM-004: revalidation must still yield a runnable plan.
+    if fresh.execution_class == okaki_admission_planner::EXECUTION_CLASS_NOT_RUNNABLE {
+        return Err(reject(
+            &store,
+            codes::OKK_ADM_0005,
+            StatusCode::CONFLICT,
+            format!(
+                "plan {} no longer fits the observed resources ({}), so it cannot be applied",
+                parsed.plan_id,
+                fresh
+                    .limiting_resource
+                    .as_deref()
+                    .unwrap_or("unknown resource")
+            ),
+        ));
+    }
+    // RT-ADM-007: an offload-count or backend-route change under an
+    // identical digest still invalidates the previous admission.
+    if fresh.gpu_layers != recorded_plan.gpu_layers || fresh.backend != recorded_plan.backend {
+        return Err(reject(
+            &store,
+            codes::OKK_ADM_0005,
+            StatusCode::CONFLICT,
+            format!(
+                "plan {} placement changed under revalidation (gpu_layers {}->{} or backend {}->{}), so the recorded plan is stale",
+                parsed.plan_id,
+                recorded_plan.gpu_layers, fresh.gpu_layers,
+                recorded_plan.backend, fresh.backend
+            ),
+        ));
+    }
+    let admission = AppliedAdmission {
+        plan_id: parsed.plan_id.clone(),
+        applied_at: rfc3339_utc(std::time::SystemTime::now()),
+        model_id: parsed.request.model_id.clone(),
+        model_revision: fresh.model_revision.clone(),
+        plan_digest: fresh.plan_digest.clone(),
+        execution_class: fresh.execution_class.clone(),
+        backend: fresh.backend.clone(),
+        gpu_layers: i64::try_from(fresh.gpu_layers).unwrap_or(i64::MAX),
+        slots: fresh.slots,
+        context_limit_tokens: fresh.context_limit_tokens,
+        kv_format: parsed.request.kv_format.clone(),
+    };
+    let invalidated = store
+        .record_applied(&admission)
+        .map_err(|err| plan_history::http_error(&err))?;
+    // Invariant self-check: the gate row just recorded must authorise a load
+    // for this model (RT-ADM-006); a storage anomaly here fails closed.
+    authorise_model_load(&store, &admission.model_id)
+        .map_err(|err| plan_history::http_error(&err))?;
+    Ok(Json(ApplyResponse {
+        plan_id: admission.plan_id,
+        applied_at: admission.applied_at,
+        invalidated_plan_id: invalidated.map(|a| a.plan_id),
+        plan: fresh,
+    }))
+}
+
+/// The currently applied admission (RT-ADM-006 gate read): HTTP 404 with
+/// `OKK-ADM-0004` when no admission is applied.
+async fn admin_admission_applied(
+    State(store): State<Arc<Mutex<PlanHistoryStore>>>,
+) -> Result<Json<AppliedAdmission>, (StatusCode, Json<ApiError>)> {
+    match store
+        .lock()
+        .unwrap()
+        .get_applied()
+        .map_err(|err| plan_history::http_error(&err))?
+    {
+        Some(admission) => Ok(Json(admission)),
+        None => Err((
+            StatusCode::NOT_FOUND,
+            Json(ApiError {
+                code: codes::OKK_ADM_0004,
+                message: "no admission is currently applied".to_string(),
+            }),
+        )),
+    }
+}
+
+/// RT-ADM-006 load-only-after-admission gate. The model load path (engine
+/// lifecycle `Load`, wired with the serving milestones) must obtain the
+/// applied admission for the model from here before loading; there is no
+/// bypass. Fails closed with `OKK-ADM-0007` when no admission is applied or
+/// the applied admission belongs to a different model.
+fn authorise_model_load(
+    store: &PlanHistoryStore,
+    model_id: &str,
+) -> Result<AppliedAdmission, OkakiError> {
+    match store.get_applied()? {
+        Some(admission) if admission.model_id == model_id => Ok(admission),
+        Some(admission) => Err(OkakiError::new(
+            ErrorCode(codes::OKK_ADM_0007),
+            format!(
+                "applied admission {} covers model {} but model {model_id} was requested",
+                admission.plan_id, admission.model_id
+            ),
+        )),
+        None => Err(OkakiError::new(
+            ErrorCode(codes::OKK_ADM_0007),
+            format!(
+                "model {model_id} has no applied admission; admission must succeed before load"
+            ),
+        )),
+    }
+}
+
 /// Admission routes carry only the plan-history store: no supervisor,
-/// registry, or audit handle, so the surface cannot touch admission or
-/// engine state (design §6.2).
+/// registry, or engine handle, so the surface cannot touch engine state
+/// (design §6.2). Apply records the admission gate row that the future
+/// model load path consults (RT-ADM-006).
 fn admission_router(store: Arc<Mutex<PlanHistoryStore>>) -> Router {
     Router::new()
         .route("/dry-run", post(admin_admission_dry_run))
+        .route("/apply", post(admin_admission_apply))
+        .route("/applied", get(admin_admission_applied))
         .route("/plans", get(admin_admission_plans))
         .route("/plans/{plan_id}", get(admin_admission_plan_detail))
         .with_state(store)
@@ -1239,5 +1457,307 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
             .expect("count plans");
         assert_eq!(count, 0);
+    }
+
+    // --- PR-033: apply (RT-ADM-004..007, design §6.2) -------------------
+
+    fn apply_body(plan_id: &str, request: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "plan_id": plan_id, "request": request })
+    }
+
+    /// One revalidation input whose change must flip the recorded digest.
+    struct DigestInputCase {
+        field: &'static str,
+        mutate: fn(&mut serde_json::Value),
+    }
+
+    /// Records a plan through the dry-run endpoint on the same router and
+    /// returns the persisted plan payload.
+    async fn record_plan_on(router: &Router, body: serde_json::Value) -> serde_json::Value {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::post("/admin/v1/admission/dry-run")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn post_apply(
+        router: Router,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let response = router
+            .oneshot(
+                axum::http::Request::post("/admin/v1/admission/apply")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let value = serde_json::from_slice(&bytes).unwrap();
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn apply_records_the_load_gate_when_revalidation_matches() {
+        // RT-ADM-004/006: an apply whose observed inputs reproduce the
+        // recorded digest records the durable admission gate.
+        let store = Arc::new(Mutex::new(PlanHistoryStore::open_in_memory()));
+        let router = admission_test_router(store.clone());
+        let plan = record_plan_on(&router, dry_run_body()).await;
+        let plan_id = plan["plan_id"].as_str().expect("plan_id").to_string();
+
+        let (status, applied) =
+            post_apply(router.clone(), apply_body(&plan_id, dry_run_body())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            applied["invalidated_plan_id"].is_null(),
+            "first apply supersedes nothing"
+        );
+        assert_eq!(applied["plan"]["plan_digest"], plan["plan_digest"]);
+        assert!(!applied["applied_at"]
+            .as_str()
+            .expect("applied_at")
+            .is_empty());
+
+        // The gate read surface reports the recorded admission.
+        let (status, gate) = get_json(router, "/admin/v1/admission/applied").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(gate["plan_id"], plan_id);
+        assert_eq!(gate["model_id"], "test-model");
+        assert_eq!(gate["backend"], "cuda-cublaslt");
+
+        // The load gate authorises the recorded model only (RT-ADM-006).
+        assert!(authorise_model_load(&store.lock().unwrap(), "test-model").is_ok());
+        let err = authorise_model_load(&store.lock().unwrap(), "other-model").unwrap_err();
+        assert_eq!(err.code.0, "OKK-ADM-0007");
+    }
+
+    #[tokio::test]
+    async fn apply_fails_closed_on_unknown_plan_or_bad_body() {
+        let router =
+            admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())));
+        // No admission applied yet: the gate read is a 404.
+        let (status, payload) = get_json(router.clone(), "/admin/v1/admission/applied").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(payload["code"], "OKK-ADM-0004");
+
+        let (status, payload) =
+            post_apply(router.clone(), apply_body("no-such-plan", dry_run_body())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(payload["code"], "OKK-ADM-0004");
+
+        let (status, payload) = post_apply(router, serde_json::json!({ "plan_id": 5 })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["code"], "OKK-ADM-0002");
+    }
+
+    #[tokio::test]
+    async fn apply_rejects_digest_mismatch_for_every_changed_digest_input() {
+        // RT-ADM-005: any change to a plan-identity input must reject the
+        // apply with OKK-ADM-0006 — the invalidation matrix, digest-surface.
+        let cases = vec![
+            DigestInputCase {
+                field: "slots",
+                mutate: |b| b["slots"] = serde_json::json!(3),
+            },
+            DigestInputCase {
+                field: "context_limit_tokens",
+                mutate: |b| b["context_limit_tokens"] = serde_json::json!(8192),
+            },
+            DigestInputCase {
+                field: "model_revision",
+                mutate: |b| b["model_revision"] = serde_json::json!("rev-0002"),
+            },
+            DigestInputCase {
+                field: "driver_version",
+                mutate: |b| b["driver_version"] = serde_json::json!("561.00"),
+            },
+            DigestInputCase {
+                field: "capability_matrix_revision",
+                mutate: |b| b["capability_matrix_revision"] = serde_json::json!("cm-2026.02"),
+            },
+            DigestInputCase {
+                field: "total_memory_bytes",
+                mutate: |b| b["total_memory_bytes"] = serde_json::json!(21474836480u64),
+            },
+        ];
+        for case in cases {
+            let router =
+                admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())));
+            let plan = record_plan_on(&router, dry_run_body()).await;
+            let plan_id = plan["plan_id"].as_str().expect("plan_id").to_string();
+            let mut request = dry_run_body();
+            (case.mutate)(&mut request);
+            let (status, payload) = post_apply(router.clone(), apply_body(&plan_id, request)).await;
+            let field = case.field;
+            assert_eq!(status, StatusCode::CONFLICT, "field {field} must reject");
+            assert_eq!(payload["code"], "OKK-ADM-0006", "field {field} code");
+            // The gate is untouched: a rejected apply never becomes applied.
+            let (status, _) = get_json(router, "/admin/v1/admission/applied").await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "field {field} left no gate");
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_rejects_model_mismatch_against_the_recorded_plan() {
+        let router =
+            admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())));
+        let plan = record_plan_on(&router, dry_run_body()).await;
+        let plan_id = plan["plan_id"].as_str().expect("plan_id").to_string();
+        // model_id is informational (not a digest input), so the recorded
+        // plan digest still matches; the recorded model check must fire.
+        let mut request = dry_run_body();
+        request["model_id"] = serde_json::json!("other-model");
+        let (status, payload) = post_apply(router, apply_body(&plan_id, request)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(payload["code"], "OKK-ADM-0005");
+    }
+
+    #[tokio::test]
+    async fn apply_rejects_a_plan_that_is_no_longer_runnable() {
+        // RT-ADM-004: a recorded plan that re-evaluates to NOT_RUNNABLE is
+        // rejected even when the digest matches.
+        let router =
+            admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())));
+        let body = not_runnable_dry_run_body();
+        let plan = record_plan_on(&router, body.clone()).await;
+        assert_eq!(plan["execution_class"], "NOT_RUNNABLE");
+        let plan_id = plan["plan_id"].as_str().expect("plan_id").to_string();
+        let (status, payload) = post_apply(router, apply_body(&plan_id, body)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(payload["code"], "OKK-ADM-0005");
+    }
+
+    #[tokio::test]
+    async fn apply_rejects_placement_change_under_identical_digest() {
+        // RT-ADM-007: manual_gpu_layers is not a digest input, so an
+        // offload-count change keeps the digest identical while moving the
+        // placement; the apply must still reject the stale plan.
+        let router =
+            admission_test_router(Arc::new(Mutex::new(PlanHistoryStore::open_in_memory())));
+        let mut manual = dry_run_body();
+        manual["runtime_profile"] = serde_json::json!("MANUAL");
+        manual["manual_gpu_layers"] = serde_json::json!(32);
+        let plan = record_plan_on(&router, manual.clone()).await;
+        let plan_id = plan["plan_id"].as_str().expect("plan_id").to_string();
+        assert_eq!(plan["gpu_layers"], 32);
+
+        let mut changed = manual;
+        changed["manual_gpu_layers"] = serde_json::json!(16);
+        let (status, payload) = post_apply(router, apply_body(&plan_id, changed)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(payload["code"], "OKK-ADM-0005");
+    }
+
+    #[tokio::test]
+    async fn apply_supersedes_the_previous_admission() {
+        let store = Arc::new(Mutex::new(PlanHistoryStore::open_in_memory()));
+        let router = admission_test_router(store.clone());
+        let first = record_plan_on(&router, dry_run_body()).await;
+        let first_id = first["plan_id"].as_str().expect("plan_id").to_string();
+        let mut second_request = dry_run_body();
+        second_request["slots"] = serde_json::json!(1);
+        let second = record_plan_on(&router, second_request.clone()).await;
+        let second_id = second["plan_id"].as_str().expect("plan_id").to_string();
+        assert_ne!(first_id, second_id);
+
+        let (status, _) = post_apply(router.clone(), apply_body(&first_id, dry_run_body())).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, superseded) =
+            post_apply(router.clone(), apply_body(&second_id, second_request)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            superseded["invalidated_plan_id"]
+                .as_str()
+                .expect("invalidated"),
+            first_id,
+            "a new apply supersedes the previous admission (RT-ADM-007)"
+        );
+        let (status, gate) = get_json(router, "/admin/v1/admission/applied").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(gate["plan_id"], second_id);
+    }
+
+    #[tokio::test]
+    async fn revalidation_failure_invalidates_the_applied_gate() {
+        // RT-ADM-007 core: a failed revalidation of the currently applied
+        // plan clears the load gate; a failed revalidation of a superseded
+        // plan does not.
+        let store = Arc::new(Mutex::new(PlanHistoryStore::open_in_memory()));
+        let router = admission_test_router(store.clone());
+        let first = record_plan_on(&router, dry_run_body()).await;
+        let first_id = first["plan_id"].as_str().expect("plan_id").to_string();
+        let mut second_request = dry_run_body();
+        second_request["slots"] = serde_json::json!(1);
+        let second = record_plan_on(&router, second_request.clone()).await;
+        let second_id = second["plan_id"].as_str().expect("plan_id").to_string();
+
+        post_apply(router.clone(), apply_body(&first_id, dry_run_body())).await;
+        post_apply(
+            router.clone(),
+            apply_body(&second_id, second_request.clone()),
+        )
+        .await;
+
+        // The applied plan fails revalidation: its gate row must disappear.
+        let mut stale = dry_run_body();
+        stale["slots"] = serde_json::json!(3);
+        let (status, payload) =
+            post_apply(router.clone(), apply_body(&first_id, stale.clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(payload["code"], "OKK-ADM-0006");
+        let (status, gate) = get_json(router.clone(), "/admin/v1/admission/applied").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            gate["plan_id"], second_id,
+            "invalidating a superseded plan must not clear the applied gate"
+        );
+
+        // Now invalidate the applied plan itself.
+        let mut stale_applied = second_request;
+        stale_applied["kv_format"] = serde_json::json!("q4_0");
+        let (status, payload) =
+            post_apply(router.clone(), apply_body(&second_id, stale_applied)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(payload["code"], "OKK-ADM-0006");
+        let (status, payload) = get_json(router, "/admin/v1/admission/applied").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(payload["code"], "OKK-ADM-0004");
+        let err = authorise_model_load(&store.lock().unwrap(), "test-model").unwrap_err();
+        assert_eq!(err.code.0, "OKK-ADM-0007");
+    }
+
+    #[tokio::test]
+    async fn apply_persistence_failure_is_fail_closed() {
+        let store = Arc::new(Mutex::new(PlanHistoryStore::open_in_memory()));
+        let router = admission_test_router(store.clone());
+        let plan = record_plan_on(&router, dry_run_body()).await;
+        let plan_id = plan["plan_id"].as_str().expect("plan_id").to_string();
+        {
+            store
+                .lock()
+                .unwrap()
+                .connection()
+                .execute_batch("DROP TABLE applied_admissions;")
+                .expect("drop applied_admissions table");
+        }
+        let (status, payload) = post_apply(router, apply_body(&plan_id, dry_run_body())).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(payload["code"], "OKK-ADM-0003");
     }
 }

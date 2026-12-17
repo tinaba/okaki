@@ -18,6 +18,9 @@ pub const OKK_ADM_0001: &str = "OKK-ADM-0001";
 pub const OKK_ADM_0002: &str = "OKK-ADM-0002";
 pub const OKK_ADM_0003: &str = "OKK-ADM-0003";
 pub const OKK_ADM_0004: &str = "OKK-ADM-0004";
+pub const OKK_ADM_0005: &str = "OKK-ADM-0005";
+pub const OKK_ADM_0006: &str = "OKK-ADM-0006";
+pub const OKK_ADM_0007: &str = "OKK-ADM-0007";
 pub const OKK_SEC_0102: &str = "OKK-SEC-0102";
 pub const OKK_MDL_GGUF_NOT_GGUF: &str = "OKK-MDL-GGUF-NOT-GGUF";
 pub const OKK_MDL_GGUF_MALFORMED: &str = "OKK-MDL-GGUF-MALFORMED";
@@ -46,6 +49,9 @@ pub const ALL_CODES: &[&str] = &[
     OKK_ADM_0002,
     OKK_ADM_0003,
     OKK_ADM_0004,
+    OKK_ADM_0005,
+    OKK_ADM_0006,
+    OKK_ADM_0007,
     OKK_SEC_0102,
     OKK_MDL_GGUF_NOT_GGUF,
     OKK_MDL_GGUF_MALFORMED,
@@ -191,6 +197,36 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0025",
         http: 404,
         runbook: "docs/runbooks/admission-history-storage.md",
+    },
+    ErrorSpec {
+        code: "OKK-ADM-0005",
+        severity: "warn",
+        component: "ADM",
+        explanation: "An admission apply was rejected because revalidation against the currently observed hardware, software versions, model revision, or relevant configuration no longer produces the recorded plan (resources no longer fit or the placement changed).",
+        remediation: "Run POST /admin/v1/admission/dry-run again with the current observed inputs and apply the freshly recorded plan; a stale plan is never repaired or force-applied.",
+        kb: "OKK-KB-0026",
+        http: 409,
+        runbook: "docs/runbooks/admission-apply-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-ADM-0006",
+        severity: "warn",
+        component: "ADM",
+        explanation: "An admission apply was rejected because the plan digest recomputed from the observed inputs does not match the recorded plan digest, so the plan was computed for inputs that no longer hold.",
+        remediation: "Diff the apply request against GET /admin/v1/admission/plans/{plan_id} (slots, context limit, KV format, backend route, model revision, hardware snapshot, capability matrix revision), then re-run the dry-run for the current inputs.",
+        kb: "OKK-KB-0027",
+        http: 409,
+        runbook: "docs/runbooks/admission-apply-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-ADM-0007",
+        severity: "error",
+        component: "ADM",
+        explanation: "A model load was refused because no admission plan has been successfully applied for that model, so the load-only-after-admission invariant (RT-ADM-006) has no satisfied gate.",
+        remediation: "Dry-run and apply an admission plan for the model first (POST /admin/v1/admission/apply); the load path consumes the applied admission and never bypasses the gate.",
+        kb: "OKK-KB-0028",
+        http: 409,
+        runbook: "docs/runbooks/admission-required-before-load.md",
     },
     ErrorSpec {
         code: "OKK-SEC-0102",
