@@ -546,6 +546,23 @@ struct PlanDetailResponse {
     plan: AdmissionPlan,
 }
 
+/// Caller-supplied digest text for audit entries: only an exact 64-character
+/// lowercase hex digest is stored verbatim; anything else is replaced with a
+/// fixed-length marker so rejected apply requests cannot grow the audit table
+/// without bound.
+fn bounded_digest_text(digest: &str) -> String {
+    const WITHHELD: &str = "<digest withheld: non-hex or oversized>";
+    let is_hex = digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'));
+    if is_hex {
+        digest.to_string()
+    } else {
+        WITHHELD.to_string()
+    }
+}
+
 /// Apply request body (PR-033): the recorded plan identity plus the fully
 /// observed revalidation inputs (design §6.2). `plan_digest` is the digest
 /// the caller observed at dry-run time; apply is confirmed by plan id *and*
@@ -594,14 +611,21 @@ async fn admin_admission_apply(
         )
     })?;
     let audit = services.audit;
+    // The digest text in an audit entry is caller-supplied on the rejection
+    // path, so it is bounded before it is stored: a loopback caller replaying
+    // arbitrary digest text against a recorded plan id must not be able to
+    // grow the audit table without limit. Values that are not exactly 64
+    // lowercase hex characters are replaced with a fixed-length marker that
+    // keeps the rejection reconstructable without storing the payload.
     let audit_apply = |result: &'static str, plan_id: &str, digest: Option<&str>| {
+        let bounded = digest.map(bounded_digest_text);
         let _ = audit.lock().unwrap().record(
             "operator",
             "admin.admission.apply",
             plan_id,
             result,
             None,
-            digest,
+            bounded.as_deref(),
         );
     };
     let store = services.store;
@@ -1065,6 +1089,31 @@ mod tests {
                 fetched_unix_ms: 0,
             }),
         }
+    }
+
+    #[test]
+    fn bounded_digest_text_keeps_only_exact_hex() {
+        let hex = "a".repeat(64);
+        assert_eq!(bounded_digest_text(&hex), hex);
+        // Oversized, short, uppercase, and non-hex payloads are withheld so
+        // rejected apply requests cannot grow the audit table (SEC finding on
+        // PR-033).
+        assert_eq!(
+            bounded_digest_text(&"a".repeat(65)),
+            "<digest withheld: non-hex or oversized>"
+        );
+        assert_eq!(
+            bounded_digest_text(&"a".repeat(63)),
+            "<digest withheld: non-hex or oversized>"
+        );
+        assert_eq!(
+            bounded_digest_text(&"A".repeat(64)),
+            "<digest withheld: non-hex or oversized>"
+        );
+        assert_eq!(
+            bounded_digest_text("not a digest at all"),
+            "<digest withheld: non-hex or oversized>"
+        );
     }
 
     #[test]
