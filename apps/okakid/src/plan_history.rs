@@ -222,9 +222,20 @@ impl PlanHistoryStore {
     /// Bounded retention: drop the oldest plans beyond [`MAX_PLANS_RETAINED`]
     /// together with their advisories, so the history cannot grow without
     /// limit. Runs inside the recording transaction.
+    ///
+    /// The plan referenced by the applied admission is exempt: pruning it
+    /// would leave the live RT-ADM-006 load gate pointing at a 404 plan
+    /// record (PR review). Eviction therefore walks the oldest *non-active*
+    /// plans first; the active gate plan is only evicted after it is
+    /// superseded or invalidated.
     fn prune_oldest(tx: &rusqlite::Transaction) -> Result<(), OkakiError> {
         let total: i64 = tx
-            .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM plans \
+                 WHERE plan_id NOT IN (SELECT plan_id FROM applied_admissions)",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|e| storage_error("failed to count plans", e))?;
         // Note: `saturating_sub` clamps at `i64::MIN`, not at zero, and a
         // negative SQLite `LIMIT` means *unlimited* — compare explicitly.
@@ -238,13 +249,17 @@ impl PlanHistoryStore {
         }
         tx.execute(
             "DELETE FROM advisories WHERE plan_id IN ( \
-                 SELECT plan_id FROM plans ORDER BY rowid LIMIT ?1)",
+                 SELECT plan_id FROM plans \
+                 WHERE plan_id NOT IN (SELECT plan_id FROM applied_admissions) \
+                 ORDER BY rowid LIMIT ?1)",
             params![excess],
         )
         .map_err(|e| storage_error("failed to prune advisories", e))?;
         tx.execute(
             "DELETE FROM plans WHERE plan_id IN ( \
-                 SELECT plan_id FROM plans ORDER BY rowid LIMIT ?1)",
+                 SELECT plan_id FROM plans \
+                 WHERE plan_id NOT IN (SELECT plan_id FROM applied_admissions) \
+                 ORDER BY rowid LIMIT ?1)",
             params![excess],
         )
         .map_err(|e| storage_error("failed to prune plans", e))?;
@@ -488,6 +503,49 @@ mod tests {
             )
             .unwrap();
         assert_eq!(oldest, "plan-00005");
+        tx.commit().unwrap();
+    }
+
+    /// The plan referenced by the applied admission survives pruning even
+    /// when it is the oldest plan (PR review: pruning the active gate plan
+    /// would make apply's own revalidation 404 while the gate stays live).
+    #[test]
+    fn pruning_exempts_the_applied_admission_plan() {
+        let store = PlanHistoryStore::open_in_memory();
+        let tx = store.connection.unchecked_transaction().unwrap();
+        for i in 0..(MAX_PLANS_RETAINED + 5) {
+            tx.execute(
+                "INSERT INTO plans (plan_id, created_at, model_id, model_revision, \
+                 execution_class, backend, limiting_resource, plan_digest, plan_json) \
+                 VALUES (?1, 't', 'm', 'r', 'c', 'b', NULL, 'd', '{}')",
+                params![format!("plan-{i:05}")],
+            )
+            .unwrap();
+        }
+        // The oldest plan is the live admission gate.
+        tx.execute(
+            "INSERT INTO applied_admissions (id, plan_id, applied_at, model_id, \
+             model_revision, plan_digest, execution_class, backend, gpu_layers, \
+             slots, context_limit_tokens, kv_format) \
+             VALUES (1, 'plan-00000', 't', 'm', 'r', 'd', 'c', 'b', 0, 1, 4096, 'q4_0')",
+            [],
+        )
+        .unwrap();
+        PlanHistoryStore::prune_oldest(&tx).unwrap();
+        let survives: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM plans WHERE plan_id = 'plan-00000'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(survives, 1, "the applied plan must not be pruned");
+        // Retention is still enforced over the non-active plans: cap plans
+        // remain in total (1024 non-active + 1 exempt active).
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, MAX_PLANS_RETAINED + 1);
         tx.commit().unwrap();
     }
 
