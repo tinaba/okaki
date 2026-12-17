@@ -65,7 +65,11 @@ MappedFile& MappedFile::operator=(MappedFile&& other) noexcept {
 void MappedFile::close() noexcept {
 #ifndef _WIN32
   if (!mapped_.empty()) {
-    ::munmap(mapped_.data(), mapped_.size());
+    // mapped_ is a read-only view, but munmap takes void*; the pointer came
+    // from mmap(), so casting away const here is safe (the mapping is
+    // discarded immediately after).
+    ::munmap(const_cast<void*>(static_cast<const void*>(mapped_.data())),
+             mapped_.size());
   }
 #endif
   mapped_ = {};
@@ -130,7 +134,8 @@ MappedFileStatus MappedFile::open(const std::filesystem::path& path, MappedFile&
   }
   out.mapped_ = {static_cast<const std::uint8_t*>(view), static_cast<std::size_t>(info.st_size)};
   if (::close(descriptor) != 0) {
-    ::munmap(out.mapped_.data(), out.mapped_.size());
+    ::munmap(const_cast<void*>(static_cast<const void*>(out.mapped_.data())),
+             out.mapped_.size());
     out.mapped_ = {};
     return MappedFileStatus::kMapFailed;
   }
