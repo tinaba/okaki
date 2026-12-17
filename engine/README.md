@@ -63,5 +63,7 @@ instance and supervises it (PB-04).
 
 - `proto/` — gRPC stub generation (optional, guarded).
 - `core/` — handshake policy + compatibility evaluator (pure logic).
+- `backend/` — vendor-neutral backend abstraction seam (`backend/include/okaki/backend/seam.h`, ARC-003/004) with the optional CUDA adapter (`backend/cuda/`, builds as a fail-closed stub without the toolkit).
+- `testing/` — test-only support, including the mock backend that implements the seam on CPU memory.
 - `gpu/` — dynamic NVML probe (sole NVML owner).
 - `main/` — bootstrap, state machine, gRPC services.
