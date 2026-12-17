@@ -1,9 +1,11 @@
 #include "okaki/kernels/elementwise.h"
 
+#include <cstdint>
+
 namespace okaki::kernels {
 namespace {
 
-enum class BinaryOp { kAdd, kMul };
+enum class BinaryOp : std::uint8_t { kAdd, kMul };
 
 KernelStatus run_binary(const float* lhs, const float* rhs, float* out,
                         std::size_t count, BinaryOp op) {

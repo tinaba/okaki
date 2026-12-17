@@ -54,8 +54,10 @@ KernelStatus rmsnorm(const float* x, const float* weight, float eps,
   for (std::size_t i = 0; i < dim; ++i) {
     sum_squares += static_cast<double>(x[i]) * static_cast<double>(x[i]);
   }
-  const float inv_rms = 1.0f /
-                        std::sqrt(static_cast<float>(sum_squares / dim) + eps);
+  const float inv_rms = 1.0f / std::sqrt(
+                                   static_cast<float>(sum_squares /
+                                                      static_cast<double>(dim)) +
+                                   eps);
   for (std::size_t i = 0; i < dim; ++i) {
     out[i] = x[i] * inv_rms * weight[i];
   }
@@ -89,8 +91,10 @@ KernelStatus layernorm(const float* x, const float* gamma, const float* beta,
     const double centered = static_cast<double>(x[i]) - mean;
     sum_squares += centered * centered;
   }
-  const float inv_std =
-      1.0f / std::sqrt(static_cast<float>(sum_squares / dim) + eps);
+  const float inv_std = 1.0f / std::sqrt(
+                                   static_cast<float>(sum_squares /
+                                                      static_cast<double>(dim)) +
+                                   eps);
   for (std::size_t i = 0; i < dim; ++i) {
     const double centered = static_cast<double>(x[i]) - mean;
     out[i] = static_cast<float>(centered * inv_std) * gamma[i] + beta[i];

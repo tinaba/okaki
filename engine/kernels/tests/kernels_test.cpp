@@ -10,6 +10,7 @@
 #include "okaki/testing/assert_liveness.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -33,7 +34,8 @@ namespace {
 void test_layout_constants() {
   static_assert(kQ4KBlockBytes == 2 + 2 + kQ4KScaleBytes + kQ4KQuantBytes,
                 "Q4_K block must be d + dmin + scales + qs");
-  static_assert(kQ4KElementsPerBlock == 8 * 32, "eight 32-element sub-blocks");
+  static_assert(kQ4KElementsPerBlock == std::size_t{8} * 32,
+                "eight 32-element sub-blocks");
 }
 
 void test_fp16_exact_values() {
