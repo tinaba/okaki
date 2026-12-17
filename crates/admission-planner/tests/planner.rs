@@ -3,8 +3,9 @@
 //! NFR-P-007 latency bound on an indexed-manifest-sized request.
 
 use okaki_admission_planner::{
-    evaluate_plan, evaluate_plan_at, DryRunRequest, PlannerError, BACKEND_ROUTE_CPU,
-    BACKEND_ROUTE_CUDA, BACKEND_ROUTE_NONE, EXECUTION_CLASS_CPU_RAM, EXECUTION_CLASS_FULL_GPU,
+    advisories_from_json, canonical_advisories_json, evaluate_plan, evaluate_plan_at,
+    AdvisoryWarning, DryRunRequest, PlannerError, BACKEND_ROUTE_CPU, BACKEND_ROUTE_CUDA,
+    BACKEND_ROUTE_NONE, EXECUTION_CLASS_CPU_RAM, EXECUTION_CLASS_FULL_GPU,
     EXECUTION_CLASS_GPU_RAM_HYBRID, EXECUTION_CLASS_NOT_RUNNABLE, LIMITING_RESOURCE_GPU_MEMORY,
     LIMITING_RESOURCE_HOST_MEMORY,
 };
@@ -102,7 +103,10 @@ fn not_runnable_reports_host_memory_and_slot_remediation() {
     assert_eq!(plan.backend, BACKEND_ROUTE_NONE);
     assert_eq!(plan.gpu_layers, 0);
     assert_eq!(plan.cpu_layers, 32);
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_HOST_MEMORY)
+    );
     assert_eq!(plan.warnings.len(), 1);
     let w = &plan.warnings[0];
     assert_eq!(w.suggestion_kind, "reduce_slots");
@@ -132,7 +136,10 @@ fn not_runnable_without_safe_remediation_has_empty_warnings() {
     let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
     assert!(plan.warnings.is_empty(), "no safe remediation exists");
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_HOST_MEMORY)
+    );
 }
 
 #[test]
@@ -183,7 +190,10 @@ fn cpu_plans_account_for_activation_peak() {
         plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE,
         "CPU activation peak must count toward the host budget"
     );
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_HOST_MEMORY)
+    );
 }
 
 // --- RT-MEM-007: MANUAL placement ---------------------------------------
@@ -217,7 +227,10 @@ fn manual_infeasible_placement_is_not_runnable_with_gpu_memory() {
     req.total_memory_bytes = 2 * GIB;
     let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_GPU_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_GPU_MEMORY)
+    );
     assert_eq!(plan.gpu_layers, 32);
     // No reduction helps while the placement is pinned: even the smallest
     // KV (1 slot, 1 token) still overshoots 2 GiB VRAM.
@@ -235,7 +248,10 @@ fn manual_gpu_rejection_can_report_a_remediation() {
     req.kv_bytes_per_slot_token = 768 * 1024; // 4 * 4096 * 768 KiB = 12 GiB
     let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_GPU_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_GPU_MEMORY)
+    );
     assert_eq!(plan.warnings.len(), 1);
     assert_eq!(plan.warnings[0].suggestion_kind, "reduce_slots");
     assert!(
@@ -258,7 +274,10 @@ fn manual_cpu_rejection_reports_host_memory() {
     let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
     assert_eq!(plan.gpu_layers, 0);
-    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+    assert_eq!(
+        plan.limiting_resource.as_deref(),
+        Some(LIMITING_RESOURCE_HOST_MEMORY)
+    );
     assert!(plan.warnings.is_empty());
 }
 
@@ -490,4 +509,81 @@ fn evaluates_large_manifest_well_under_ten_seconds() {
         elapsed < std::time::Duration::from_secs(10),
         "NFR-P-007 violated: {elapsed:?}"
     );
+}
+
+// --- PR-032: structured advisory persistence + identical rendering -----
+
+/// The canonical rendering is pinned byte-for-byte: the CLI and the
+/// management API both reproduce exactly this string for the same advisory
+/// data (RT-ADM-008, PM-03). The golden file is shared with the okakid and
+/// okakictl rendering tests.
+const ADVISORY_GOLDEN: &str = include_str!("golden/advisories_canonical.json");
+
+fn sample_advisories() -> Vec<AdvisoryWarning> {
+    advisories_from_json(ADVISORY_GOLDEN).expect("golden fixture is valid")
+}
+
+#[test]
+fn canonical_advisories_json_matches_golden() {
+    let rendered = canonical_advisories_json(&sample_advisories());
+    assert_eq!(rendered, ADVISORY_GOLDEN);
+}
+
+#[test]
+fn advisory_round_trip_preserves_all_five_fields() {
+    let advisory = AdvisoryWarning {
+        suggestion_kind: "reduce_slots".to_string(),
+        field: "slots".to_string(),
+        target_value: "1".to_string(),
+        expected_effect: "CPU-only placement fits after the reduction".to_string(),
+        kb_id: "OKK-KB-0024".to_string(),
+    };
+    let rendered = canonical_advisories_json(std::slice::from_ref(&advisory));
+    // Array form (canonical rendering itself) round-trips unchanged.
+    assert_eq!(
+        advisories_from_json(&rendered).unwrap(),
+        vec![advisory.clone()]
+    );
+    // A.3 dry-run plan form (`warnings` key) and the plan-history detail
+    // envelope form (`advisories` key) extract the same data.
+    let plan_envelope = format!("{{\"plan_id\":\"p\",\"warnings\":{rendered}}}");
+    assert_eq!(
+        advisories_from_json(&plan_envelope).unwrap(),
+        vec![advisory.clone()]
+    );
+    let history_envelope = format!("{{\"plan_id\":\"p\",\"advisories\":{rendered}}}");
+    assert_eq!(
+        advisories_from_json(&history_envelope).unwrap(),
+        vec![advisory]
+    );
+}
+
+#[test]
+fn planner_warnings_survive_plan_json_persistence_round_trip() {
+    // The persistence path stores the serialized A.3 plan JSON; extracting
+    // the warnings from that JSON must yield the planner's advisories
+    // unchanged (RT-ADM-008: full structured data, no prose loss).
+    let mut req = base_request();
+    req.available_host_memory_bytes = 64 * GIB;
+    req.kv_bytes_per_slot_token = 8 * MIB;
+    let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
+    assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
+    assert_eq!(plan.warnings.len(), 1);
+
+    let plan_json = serde_json::to_string(&plan).unwrap();
+    let restored = advisories_from_json(&plan_json).unwrap();
+    assert_eq!(restored, plan.warnings);
+
+    // The canonical rendering of the restored advisories equals the
+    // rendering of the planner's own advisories.
+    assert_eq!(
+        canonical_advisories_json(&restored),
+        canonical_advisories_json(&plan.warnings)
+    );
+}
+
+#[test]
+fn advisories_from_json_rejects_unsupported_shape() {
+    let err = advisories_from_json("{\"plan_id\":\"p\"}").unwrap_err();
+    assert!(err.to_string().contains("advisories"));
 }

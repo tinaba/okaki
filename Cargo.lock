@@ -642,6 +642,9 @@ dependencies = [
 [[package]]
 name = "okakictl"
 version = "0.0.0"
+dependencies = [
+ "okaki-admission-planner",
+]
 
 [[package]]
 name = "okakid"

@@ -12,6 +12,9 @@
 //!   request extension).
 //! - [`evaluate_plan`] / [`evaluate_plan_at`] — the pure planner: returns
 //!   the Appendix A.3 [`AdmissionPlan`] or a fail-closed [`PlannerError`].
+//! - [`canonical_advisories_json`] / [`advisories_from_json`] — the shared
+//!   structured-advisory renderer (PR-032, RT-ADM-008, PM-03) used by the
+//!   management API plan history and `okakictl`, so both render identically.
 //!
 //! The planner owns no state and mutates nothing: dry-run answers come from
 //! the request plus the deterministic budget model, so a dry-run can never
@@ -25,12 +28,14 @@
 //! inputs always produce byte-identical digests across runs. `plan_id` and
 //! `created_at` are volatile and deliberately excluded from the digest.
 
+mod advisory;
 mod budget;
 mod error;
 mod plan;
 mod request;
 mod time;
 
+pub use advisory::{advisories_from_json, canonical_advisories_json};
 pub use error::PlannerError;
 pub use plan::{
     evaluate_plan, evaluate_plan_at, AdmissionPlan, AdvisoryWarning, QualityChange,

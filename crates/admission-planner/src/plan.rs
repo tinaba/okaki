@@ -16,7 +16,7 @@ use crate::error::PlannerError;
 use crate::request::DryRunRequest;
 use crate::time::rfc3339_utc;
 use okaki_plan_digest::{HardwareSnapshotInput, PlanDigestInput};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
 /// Appendix A.3 `execution_class` values.
@@ -40,7 +40,7 @@ pub const LIMITING_RESOURCE_HOST_MEMORY: &str = "host_memory";
 /// `QualityChange`). Dry-run does not yet emit quality changes: the runtime
 /// profile quality allowlists arrive with the quality-policy work, so this
 /// list is always empty in PR-031.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct QualityChange {
     pub kind: String,
     pub field: String,
@@ -52,7 +52,12 @@ pub struct QualityChange {
 /// A structured remediation suggestion (Appendix A.3 `warnings`, proto
 /// `Advisory`). `kb_id` stays empty until the advisory knowledge base is
 /// populated; the structured shape is fixed now so PR-032 can render it.
-#[derive(Debug, Serialize)]
+///
+/// `Clone`/`PartialEq`/`Deserialize` (PR-032) support plan-history
+/// persistence: advisories are stored per field and re-rendered through
+/// [`canonical_advisories_json`](crate::canonical_advisories_json), the same
+/// renderer used by the CLI and the management API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdvisoryWarning {
     pub suggestion_kind: String,
     pub field: String,
@@ -62,14 +67,16 @@ pub struct AdvisoryWarning {
 }
 
 /// The dry-run admission plan: exactly the Appendix A.3 keys, in A.3 order.
-#[derive(Debug, Serialize)]
+/// `Deserialize` supports reading persisted plans back (plan history, PR-032)
+/// without a generic `serde_json::Value` that would re-sort keys.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AdmissionPlan {
     pub plan_id: String,
     pub plan_digest: String,
     pub model_revision: String,
     pub runtime_profile: String,
-    pub execution_class: &'static str,
-    pub backend: &'static str,
+    pub execution_class: String,
+    pub backend: String,
     pub hardware_snapshot_digest: String,
     pub capability_matrix_revision: String,
     pub gpu_layers: u64,
@@ -82,7 +89,7 @@ pub struct AdmissionPlan {
     pub context_limit_tokens: i64,
     pub quality_changes: Vec<QualityChange>,
     pub warnings: Vec<AdvisoryWarning>,
-    pub limiting_resource: Option<&'static str>,
+    pub limiting_resource: Option<String>,
     pub created_at: String,
 }
 
@@ -215,8 +222,8 @@ pub fn evaluate_plan_at(
         plan_digest,
         model_revision: req.model_revision.clone(),
         runtime_profile: req.runtime_profile.clone(),
-        execution_class,
-        backend,
+        execution_class: execution_class.to_string(),
+        backend: backend.to_string(),
         hardware_snapshot_digest,
         capability_matrix_revision: req.capability_matrix_revision.clone(),
         gpu_layers,
@@ -229,7 +236,7 @@ pub fn evaluate_plan_at(
         context_limit_tokens: req.context_limit_tokens,
         quality_changes: Vec::new(),
         warnings,
-        limiting_resource: limiting,
+        limiting_resource: limiting.map(String::from),
         created_at: created,
     })
 }

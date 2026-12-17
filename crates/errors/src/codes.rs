@@ -16,6 +16,8 @@ pub const OKK_ENG_HANG: &str = "OKK-ENG-HANG";
 pub const OKK_SRV_OVERLOADED: &str = "OKK-SRV-OVERLOADED";
 pub const OKK_ADM_0001: &str = "OKK-ADM-0001";
 pub const OKK_ADM_0002: &str = "OKK-ADM-0002";
+pub const OKK_ADM_0003: &str = "OKK-ADM-0003";
+pub const OKK_ADM_0004: &str = "OKK-ADM-0004";
 pub const OKK_SEC_0102: &str = "OKK-SEC-0102";
 pub const OKK_MDL_GGUF_NOT_GGUF: &str = "OKK-MDL-GGUF-NOT-GGUF";
 pub const OKK_MDL_GGUF_MALFORMED: &str = "OKK-MDL-GGUF-MALFORMED";
@@ -42,6 +44,8 @@ pub const ALL_CODES: &[&str] = &[
     OKK_SRV_OVERLOADED,
     OKK_ADM_0001,
     OKK_ADM_0002,
+    OKK_ADM_0003,
+    OKK_ADM_0004,
     OKK_SEC_0102,
     OKK_MDL_GGUF_NOT_GGUF,
     OKK_MDL_GGUF_MALFORMED,
@@ -167,6 +171,26 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0023",
         http: 422,
         runbook: "docs/runbooks/admission-dry-run-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-ADM-0003",
+        severity: "error",
+        component: "ADM",
+        explanation: "A dry-run admission plan could not be persisted to the control-plane plan history; the response was withheld fail-closed instead of returning an unrecorded plan.",
+        remediation: "Check the control-plane state directory (disk space, file permissions, database integrity of plan-history.db) and retry the dry-run; no admission, registry, or engine state was changed.",
+        kb: "OKK-KB-0024",
+        http: 500,
+        runbook: "docs/runbooks/admission-history-storage.md",
+    },
+    ErrorSpec {
+        code: "OKK-ADM-0004",
+        severity: "warn",
+        component: "ADM",
+        explanation: "No admission plan with the requested plan_id exists in the control-plane plan history.",
+        remediation: "List GET /admin/v1/admission/plans to find recorded plan ids; plans recorded before plan history existed, or plans from another state directory, are not present.",
+        kb: "OKK-KB-0025",
+        http: 404,
+        runbook: "docs/runbooks/admission-history-storage.md",
     },
     ErrorSpec {
         code: "OKK-SEC-0102",
