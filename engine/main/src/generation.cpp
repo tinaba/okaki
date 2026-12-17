@@ -65,6 +65,20 @@ bool GenerationSlot::loaded() const noexcept {
     return !plan_id_.empty();
 }
 
+bool GenerationSlot::matches_plan(const std::string& plan_id,
+                                  GenerationError& failure) const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (plan_id_.empty()) {
+        failure = GenerationError::kNotLoaded;
+        return false;
+    }
+    if (plan_id_ != plan_id) {
+        failure = GenerationError::kPlanMismatch;
+        return false;
+    }
+    return true;
+}
+
 void GenerationSlot::release() noexcept {
     const std::lock_guard<std::mutex> lock(mutex_);
     occupied_ = false;
@@ -116,11 +130,19 @@ GenerationResult run_greedy_generation(GenerationSlot& slot, const GenerateParam
                                        LogitsProvider& provider,
                                        const std::function<bool(std::uint32_t)>& emit) {
     GenerationResult result;
+    GenerationError failure = GenerationError::kOk;
+    // Fixed gating order (generation.h): loaded -> plan match -> valid
+    // request -> slot free -> executor available. Plan failures must not be
+    // masked by request validation; the lease re-checks every gate
+    // atomically, so the advisory pre-check cannot bypass anything.
+    if (!slot.matches_plan(params.plan_id, failure)) {
+        result.error = failure;
+        return result;
+    }
     if (params.prompt_tokens.empty() || params.max_new_tokens <= 0) {
         result.error = GenerationError::kInvalidRequest;
         return result;
     }
-    GenerationError failure = GenerationError::kOk;
     const GenerationSlot::Lease lease(slot, params.plan_id, failure);
     if (!lease.held()) {
         result.error = failure;

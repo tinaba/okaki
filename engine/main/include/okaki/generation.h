@@ -87,6 +87,13 @@ class GenerationSlot {
 
     bool loaded() const noexcept;
 
+    // Checks the loaded/plan-match gates without taking the occupancy flag,
+    // so request validation can sit between them and the slot-free gate in
+    // the fixed gating order below. Advisory only: `Lease` re-checks every
+    // gate atomically at acquisition, so a concurrent state change can never
+    // bypass a gate. On failure `failure` reports kNotLoaded or kPlanMismatch.
+    bool matches_plan(const std::string& plan_id, GenerationError& failure) const;
+
     // Atomically checks the gating preconditions and takes the occupancy
     // flag in one critical section. On failure `failure` reports which gate
     // rejected the request (kNotLoaded / kPlanMismatch / kSlotBusy) and no

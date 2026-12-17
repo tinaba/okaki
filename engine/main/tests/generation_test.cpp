@@ -126,6 +126,22 @@ int main() {
             [&](std::uint32_t) { return true; });
         assert(result.error == GenerationError::kPlanMismatch);
 
+        // Plan failures keep precedence over request validation: an invalid
+        // request on an empty slot or a wrong plan reports the gate failure,
+        // not kInvalidRequest (fixed gating order, generation.h).
+        {
+            GenerationSlot empty;
+            GenerateParams bad;  // empty prompt + zero budget
+            result = okaki::engine::run_greedy_generation(
+                empty, bad, provider,
+                [&](std::uint32_t) { return true; });
+            assert(result.error == GenerationError::kNotLoaded);
+            result = okaki::engine::run_greedy_generation(
+                slot, bad, provider,
+                [&](std::uint32_t) { return true; });
+            assert(result.error == GenerationError::kPlanMismatch);
+        }
+
         const std::vector<std::uint32_t> empty_prompt;
         result = run(slot, provider, emitted, empty_prompt, 2);
         assert(result.error == GenerationError::kInvalidRequest);
