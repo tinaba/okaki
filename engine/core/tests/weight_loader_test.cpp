@@ -287,9 +287,11 @@ void test_fail_closed_rejects() {
     LoadedWeights loaded;
     assert(LoadedWeights::load(backend, bad, loaded) == WeightLoaderStatus::kInvalidLayerName);
   }
-  // Device allocation failure leaves no live handles behind.
+  // Device allocation failure leaves no live handles behind. The 80-byte cap
+  // lets the two layer buffers (80 B and 16 B) allocate, so the failing 144 B
+  // auxiliary allocation exercises rollback of buffers already acquired.
   {
-    MockBackend small(MockBackendConfig{.device_count = 1, .max_allocatable_bytes = 16});
+    MockBackend small(MockBackendConfig{.device_count = 1, .max_allocatable_bytes = 80});
     assert(small.initialize() == okaki::testing::SeamError::kOk);
     LoadedWeights loaded;
     assert(LoadedWeights::load(small, request, loaded) == WeightLoaderStatus::kOutOfMemory);
