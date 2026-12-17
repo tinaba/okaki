@@ -107,12 +107,20 @@ grpc::Status LifecycleServiceImpl::Unload(grpc::ServerContext* context,
 }
 
 DiagnosticsServiceImpl::DiagnosticsServiceImpl(EngineRuntimeState* state,
+                                               const core::RouteReporter* routes,
                                                std::string instance_token)
-    : state_(state), instance_token_(std::move(instance_token)) {}
+    : state_(state), routes_(routes), instance_token_(std::move(instance_token)) {}
 
 void DiagnosticsServiceImpl::fill_health(v1::EngineHealth* health) {
     health->set_state(map_state(state_->state()));
     health->set_compat_decision(state_->decision_text());
+    // diag-routes: per-operation-class route names, registered once per load
+    // and never mutated from the generation hot path (RT-OP-006).
+    if (routes_ != nullptr) {
+        for (const std::string& route : routes_->routes()) {
+            health->add_active_routes(route);
+        }
+    }
     const gpu::NvmlProbeResult probe = gpu::probe_nvml();
     if (probe.available) {
         v1::NvmlSnapshot* snapshot = health->mutable_nvml();

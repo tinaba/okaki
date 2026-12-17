@@ -109,6 +109,10 @@ pub struct LastCrash {
 pub struct CachedSnapshot {
     pub health_state: i32,
     pub compat_decision: String,
+    // Selected implementation route per operation class, as reported by the
+    // engine's diag-routes reporter (RT-OP-006). Cached so control-plane
+    // diagnostics can answer route questions with a dead engine (OBS-005).
+    pub active_routes: Vec<String>,
     pub snapshot_unix_ms: u64,
     pub last_heartbeat_unix_ms: u64,
     pub fetched_unix_ms: u64,
@@ -116,13 +120,17 @@ pub struct CachedSnapshot {
 
 impl CachedSnapshot {
     pub fn from_engine(s: pb::EngineSnapshot, fetched_unix_ms: u64) -> Self {
+        let health = s.health.as_ref();
         Self {
-            health_state: s
-                .health
-                .as_ref()
+            health_state: health
                 .map(|h| h.state)
                 .unwrap_or(pb::EngineState::Unspecified as i32),
-            compat_decision: s.health.map(|h| h.compat_decision).unwrap_or_default(),
+            compat_decision: health
+                .map(|h| h.compat_decision.clone())
+                .unwrap_or_default(),
+            // Cached so control-plane diagnostics can answer route questions
+            // with a dead engine (OBS-005).
+            active_routes: health.map(|h| h.active_routes.clone()).unwrap_or_default(),
             snapshot_unix_ms: s.snapshot_unix_ms,
             last_heartbeat_unix_ms: s.last_heartbeat_unix_ms,
             fetched_unix_ms,

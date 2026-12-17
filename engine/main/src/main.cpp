@@ -169,7 +169,10 @@ int run() {
     builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(),
                              &selected_port);
     LifecycleServiceImpl lifecycle(&state, token);
-    DiagnosticsServiceImpl diagnostics(&state, token);
+    // diag-routes reporter (RT-OP-006): backend/kernels register their
+    // selected routes here at load time; Health surfaces the snapshot.
+    core::RouteReporter route_reporter;
+    DiagnosticsServiceImpl diagnostics(&state, &route_reporter, token);
     builder.RegisterService(&lifecycle);
     builder.RegisterService(&diagnostics);
     std::unique_ptr<grpc::Server> server(builder.BuildAndStart());

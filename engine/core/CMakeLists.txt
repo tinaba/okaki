@@ -1,6 +1,7 @@
 add_library(okaki_core STATIC
   src/version.cpp
   src/handshake_policy.cpp
+  src/diag_routes.cpp
   src/gguf_reader.cpp
   src/gguf_tensor_table.cpp
   src/gguf_metadata.cpp
@@ -20,6 +21,10 @@ add_test(NAME version_test COMMAND version_test)
 add_executable(handshake_policy_test tests/handshake_policy_test.cpp)
 target_link_libraries(handshake_policy_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME handshake_policy_test COMMAND handshake_policy_test)
+
+add_executable(diag_routes_test tests/diag_routes_test.cpp)
+target_link_libraries(diag_routes_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME diag_routes_test COMMAND diag_routes_test)
 
 add_executable(gguf_reader_test tests/gguf_reader_test.cpp)
 target_link_libraries(gguf_reader_test PRIVATE okaki_core okaki_test_support)

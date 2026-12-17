@@ -37,6 +37,9 @@ struct ServiceStatus {
     engine_state: String,
     worker: String,
     certification: String,
+    // Selected implementation route per operation class (diag-routes,
+    // RT-OP-006), cached from engine snapshots; never per-token data.
+    routes: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -179,6 +182,7 @@ struct HealthResponse {
     engine_state: String,
     worker: String,
     certification: String,
+    routes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -272,6 +276,7 @@ async fn healthz(State(state): State<AppState>) -> Json<HealthResponse> {
         engine_state: status.engine_state,
         worker: status.worker,
         certification: status.certification,
+        routes: status.routes,
     })
 }
 
@@ -649,6 +654,7 @@ async fn run() -> Result<(), OkakiError> {
         engine_state: "not_ready".to_string(),
         worker: "none".to_string(),
         certification: "experimental".to_string(),
+        routes: Vec::new(),
     }));
 
     // Engine supervisor (PR-016..022). Startup reaps an orphan engine from a
@@ -696,6 +702,11 @@ async fn run() -> Result<(), OkakiError> {
                     (SupervisorPhase::Running, Some(pid)) => format!("engine:{pid}"),
                     _ => "none".to_string(),
                 };
+                s.routes = st
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.active_routes.clone())
+                    .unwrap_or_default();
             }
             tokio::time::sleep(Duration::from_millis(1000)).await;
         }
@@ -782,6 +793,7 @@ mod tests {
             snapshot: Some(CachedSnapshot {
                 health_state,
                 compat_decision: "allow".into(),
+                active_routes: Vec::new(),
                 snapshot_unix_ms: 0,
                 last_heartbeat_unix_ms: 0,
                 fetched_unix_ms: 0,
