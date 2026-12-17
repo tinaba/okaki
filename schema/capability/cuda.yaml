@@ -5,7 +5,7 @@
 # filled from measured results (M5 kernels, M13 certification), never guessed.
 schema_version: "0.1"
 backend: cuda
-matrix_revision: "0.2-m5-kernels-i"
+matrix_revision: "0.3-m5-kernels-ii"
 runtime_profiles: [EXACT, BALANCED, TURBO]
 rows:
   - operation: gemm
@@ -35,9 +35,12 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: rmsnorm
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-037: project kernel with a portable scalar reference implementation
+    # (engine/kernels/src/norm.cpp); the CUDA body lands behind the backend
+    # seam and is validated against the reference (RT-OP-007).
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: f32
+    quant_formats: n/a (f32 activation path)
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
@@ -46,9 +49,11 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: rope
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-037: project kernel (portable scalar reference; half-split GPT-NeoX
+    # convention); CUDA body via backend seam.
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: f32
+    quant_formats: n/a (f32 activation path)
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
@@ -68,9 +73,11 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: softmax
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-037: project kernel (portable scalar reference, max-subtraction for
+    # overflow safety); CUDA body via backend seam.
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: f32
+    quant_formats: n/a (f32 activation path)
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
@@ -79,9 +86,11 @@ rows:
     performance_certification_status: uncertified
     diagnostic_route: pending-m5
   - operation: activation
-    provider: pending-measurement
-    data_types: pending-measurement
-    quant_formats: pending-measurement
+    # PR-037: project kernel (portable scalar reference: silu, gelu-tanh,
+    # relu); CUDA body via backend seam.
+    provider: project kernel (portable scalar reference; CUDA body via backend seam)
+    data_types: f32
+    quant_formats: n/a (f32 activation path)
     gpu_architectures: [8.6]
     workspace_limit: pending-measurement
     cpu_fallback_policy: deny
