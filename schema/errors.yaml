@@ -125,6 +125,16 @@ errors:
     runbook: docs/runbooks/admin-reset-confirm.md
     requirement: "PB-04, design §10.2 (confirm-before-reset)"
 
+  - code: OKK-ADM-0002
+    severity: warn
+    component: ADM
+    explanation: "A dry-run admission request was rejected by the planner because its inputs were invalid or could not be planned fail-closed."
+    remediation: "Fix the reported field (missing budget inputs, out-of-range value, or MANUAL placement without an in-range gpu layer count) and re-send POST /admin/v1/admission/dry-run; no state was changed by the rejected request."
+    kb: OKK-KB-0023
+    http: 422
+    runbook: docs/runbooks/admission-dry-run-rejected.md
+    requirement: "RT-ADM-001/002 (design §6.2)"
+
   - code: OKK-SEC-0102
     severity: error
     component: SEC

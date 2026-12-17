@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+okaki-admission-planner = { path = "../../crates/admission-planner", version = "0.0.0" }
 okaki-config = { path = "../../crates/config", version = "0.0.0" }
 okaki-proto = { path = "../../crates/proto", version = "0.0.0" }
 okaki-supervisor = { path = "../../crates/supervisor", version = "0.0.0" }
@@ -19,3 +20,6 @@ serde_json = { workspace = true }
 sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 uuid = { version = "1.12", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

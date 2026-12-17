@@ -43,6 +43,31 @@ message AdmissionRequest {
   RuntimeProfile runtime_profile = 2;
   int64 context_limit_tokens = 3;
   int64 slots = 4;
+  // Budget inputs for a DryRun evaluation (PR-031). Additive, non-breaking:
+  // existing field numbers are unchanged.
+  string model_revision = 5;
+  int64 total_layers = 6;
+  uint64 per_layer_weight_bytes = 7;
+  uint64 non_layer_weight_bytes = 8;
+  uint64 kv_bytes_per_slot_token = 9;
+  string kv_format = 10;
+  int64 micro_batch = 11;
+  string capability_matrix_revision = 12;
+  // Hardware snapshot inputs (RT-ADM-005): the control plane normally fills
+  // these from the engine snapshot rather than the caller.
+  string compute_capability = 13;
+  string driver_version = 14;
+  string gpu_uuid = 15;
+  uint64 total_memory_bytes = 16;
+  uint64 available_host_memory_bytes = 17;
+  // Observed external usage folded into the safety reserve (PM-02).
+  // Required explicit measurement; omission fails closed (RT-ADM-002).
+  uint64 external_committed_bytes = 18;
+  // Presence distinguishes "unknown display usage" (default reserve) from
+  // an explicit measurement.
+  optional uint64 display_used_bytes = 19;
+  // Required when runtime_profile is RUNTIME_PROFILE_MANUAL (RT-MEM-007).
+  optional int64 manual_gpu_layers = 20;
 }
 
 message AdmissionResult {
