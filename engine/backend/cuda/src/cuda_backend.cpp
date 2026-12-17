@@ -582,7 +582,14 @@ class CudaBackend final : public IBackend {
     }
     void* dst_ptr = static_cast<std::uint8_t*>(dst.data()) + dst_offset;
     const int status = cudaMemcpy(dst_ptr, src, bytes, cudaMemcpyHostToDevice);
-    return translate_cuda_status(static_cast<int>(status));
+    if (status != cudaSuccess) return translate_cuda_status(static_cast<int>(status));
+    // cudaMemcpy from pageable host memory may return once the bytes are
+    // staged while the DMA to device memory is still in flight. The seam
+    // contract promises the copy is complete on return, and the copy is
+    // issued on the legacy default stream, so synchronizing that stream
+    // here waits for the transfer to land before the loader exposes the
+    // buffer to consumers.
+    return translate_cuda_status(static_cast<int>(cudaStreamSynchronize(nullptr)));
   }
 
   SeamError synchronize() noexcept override {
