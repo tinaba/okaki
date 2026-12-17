@@ -192,6 +192,12 @@ WeightLoaderStatus LoadedWeights::load(backend::IBackend& backend, const LoadReq
   }
 
   // ---- Pass 3: allocate through the seam, then copy. ----
+  // Record the backend before the first allocation: every failure path below
+  // rolls back through out.unload(), which can only release already-acquired
+  // buffers via free_device when backend_ is set. Recording it later would
+  // leak live handles the backend still counts (fail closed requires no
+  // partial device state to survive).
+  out.backend_ = &backend;
   out.device_buffers_.resize(buffer_count);
   for (std::size_t buffer_index = 0; buffer_index < buffer_count; ++buffer_index) {
     if (buffer_size[buffer_index] == 0) continue;
@@ -239,8 +245,7 @@ WeightLoaderStatus LoadedWeights::load(backend::IBackend& backend, const LoadReq
     }
   }
   out.image_ = request.file_image;
-  out.backend_ = &backend;
-  return WeightLoaderStatus::kOk;
+  return WeightLoaderStatus::kOk;  // backend_ was recorded before pass 3.
 }
 
 std::span<const std::uint8_t> LoadedWeights::host_bytes(const PlacedTensor& placed) const noexcept {
