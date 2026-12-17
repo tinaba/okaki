@@ -522,7 +522,10 @@ fn advisory_round_trip_preserves_all_five_fields() {
     };
     let rendered = canonical_advisories_json(std::slice::from_ref(&advisory));
     // Array form (canonical rendering itself) round-trips unchanged.
-    assert_eq!(advisories_from_json(&rendered).unwrap(), vec![advisory.clone()]);
+    assert_eq!(
+        advisories_from_json(&rendered).unwrap(),
+        vec![advisory.clone()]
+    );
     // A.3 dry-run plan form (`warnings` key) and the plan-history detail
     // envelope form (`advisories` key) extract the same data.
     let plan_envelope = format!("{{\"plan_id\":\"p\",\"warnings\":{rendered}}}");
@@ -531,7 +534,10 @@ fn advisory_round_trip_preserves_all_five_fields() {
         vec![advisory.clone()]
     );
     let history_envelope = format!("{{\"plan_id\":\"p\",\"advisories\":{rendered}}}");
-    assert_eq!(advisories_from_json(&history_envelope).unwrap(), vec![advisory]);
+    assert_eq!(
+        advisories_from_json(&history_envelope).unwrap(),
+        vec![advisory]
+    );
 }
 
 #[test]
