@@ -147,6 +147,7 @@ int run() {
     // unreadable or malformed file) settles into COMPAT_FAIL_CLOSED rather
     // than crashing or pretending to serve.
     EngineRuntimeState state;
+    GenerationSlot slot;
     core::CompatMatrix matrix;
     std::string parse_error;
     const std::string yaml_text = read_file(matrix_path);
@@ -168,10 +169,14 @@ int run() {
     int selected_port = 0;
     builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(),
                              &selected_port);
-    LifecycleServiceImpl lifecycle(&state, token);
+    LifecycleServiceImpl lifecycle(&state, &slot, token);
     DiagnosticsServiceImpl diagnostics(&state, token);
+    // No weights are provisioned yet (model provisioning lands with a later
+    // M5 PR); the null provider keeps generation fail-closed via kNoExecutor.
+    InferenceServiceImpl inference(&slot, nullptr, token);
     builder.RegisterService(&lifecycle);
     builder.RegisterService(&diagnostics);
+    builder.RegisterService(&inference);
     std::unique_ptr<grpc::Server> server(builder.BuildAndStart());
     if (server == nullptr || selected_port == 0) {
         std::cerr << "okaki-engine: failed to start gRPC server\n";
