@@ -14,11 +14,12 @@ pub enum PlannerError {
     EmptyField { field: &'static str },
 
     /// A required integer field was outside its documented range.
-    #[error("dry-run field `{field}` must be >= {min}, got {value}")]
+    #[error("dry-run field `{field}` must be in {min}..={max:?}, got {value}")]
     OutOfRange {
         field: &'static str,
         value: i64,
         min: i64,
+        max: Option<i64>,
     },
 
     /// `runtime_profile` was not one of the five documented profiles.

@@ -61,6 +61,7 @@ message AdmissionRequest {
   uint64 total_memory_bytes = 16;
   uint64 available_host_memory_bytes = 17;
   // Observed external usage folded into the safety reserve (PM-02).
+  // Required explicit measurement; omission fails closed (RT-ADM-002).
   uint64 external_committed_bytes = 18;
   // Presence distinguishes "unknown display usage" (default reserve) from
   // an explicit measurement.

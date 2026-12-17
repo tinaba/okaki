@@ -12,6 +12,11 @@ use crate::error::PlannerError;
 use okaki_plan_digest::RUNTIME_PROFILES;
 use serde::Deserialize;
 
+/// Upper bound on `total_layers`. The automatic placement search is O(`g`),
+/// so a request-driven bound keeps the per-evaluation worker work bounded
+/// (defensive; real indexed manifests are far below this).
+pub const MAX_TOTAL_LAYERS: i64 = 65_536;
+
 /// One dry-run evaluation request. All fields are required unless marked
 /// `Option`; validation via [`DryRunRequest::validate`] is fail-closed.
 #[derive(Debug, Clone, Deserialize)]
@@ -63,7 +68,9 @@ pub struct DryRunRequest {
     /// Host memory available to the engine right now.
     pub available_host_memory_bytes: u64,
     /// Memory committed by processes outside okaki (safety-reserve input).
-    #[serde(default)]
+    /// Required: an explicit observation, including a measured zero. An
+    /// omitted observation must not be read as zero (RT-ADM-002, RT-MEM-004,
+    /// fail-closed), so the field has no serde default.
     pub external_committed_bytes: u64,
     /// Memory currently used by the display. `None` means "not observed" and
     /// takes the documented default reserve ([`crate::budget::
@@ -118,8 +125,17 @@ impl DryRunRequest {
                     field,
                     value,
                     min: 1,
+                    max: None,
                 });
             }
+        }
+        if self.total_layers > MAX_TOTAL_LAYERS {
+            return Err(PlannerError::OutOfRange {
+                field: "total_layers",
+                value: self.total_layers,
+                min: 1,
+                max: Some(MAX_TOTAL_LAYERS),
+            });
         }
         for (field, value) in [
             ("per_layer_weight_bytes", self.per_layer_weight_bytes),
@@ -135,6 +151,7 @@ impl DryRunRequest {
                     field,
                     value: 0,
                     min: 1,
+                    max: None,
                 });
             }
         }

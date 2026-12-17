@@ -135,6 +135,57 @@ fn not_runnable_without_safe_remediation_has_empty_warnings() {
     assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
 }
 
+#[test]
+fn remediation_reports_a_reduction_that_makes_a_gpu_placement_fit() {
+    // The remedy is a GPU placement, not CPU-only: 4 slots x 65536 tokens
+    // of KV (16 GiB) rules out every GPU placement and the CPU fallback,
+    // but reducing slots to 1 lets the full-GPU placement fit again.
+    let mut req = base_request();
+    req.available_host_memory_bytes = GIB;
+    req.slots = 4;
+    req.context_limit_tokens = 65_536;
+    let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
+    assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
+    assert_eq!(plan.warnings.len(), 1);
+    assert_eq!(plan.warnings[0].suggestion_kind, "reduce_slots");
+    assert_eq!(plan.warnings[0].field, "slots");
+    assert!(
+        plan.warnings[0]
+            .expected_effect
+            .starts_with("Full-GPU placement fits"),
+        "effect names the resulting placement: {}",
+        plan.warnings[0].expected_effect
+    );
+}
+
+#[test]
+fn cpu_plans_account_for_activation_peak() {
+    // RT-MEM-003: with g == 0 the activations are host-resident and must
+    // count against host memory, not vanish (vram_required is 0 for g == 0).
+    let mut req = base_request();
+    req.total_memory_bytes = 4 * GIB; // force CPU placement
+    req.micro_batch = 1;
+    req.available_host_memory_bytes = 11 * GIB;
+    let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
+    assert_eq!(plan.execution_class, EXECUTION_CLASS_CPU_RAM);
+    // weights 9 GiB + pinned 0.5 + runtime 0.25 + KV 512 MiB + activations
+    // 2 * 1 * (4096 + 32000) * 4 = 288_768 B, within the 11 GiB budget.
+    assert!(plan.estimated_peak_ram_bytes <= 11 * GIB);
+
+    // Growing the micro-batch pushes the same plan over the host budget:
+    // activations become 8192 * 288_768 B = 2.2 GiB, past 11 GiB total.
+    let mut req = base_request();
+    req.total_memory_bytes = 4 * GIB;
+    req.micro_batch = 8192;
+    req.available_host_memory_bytes = 11 * GIB;
+    let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
+    assert_eq!(
+        plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE,
+        "CPU activation peak must count toward the host budget"
+    );
+    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
+}
+
 // --- RT-MEM-007: MANUAL placement ---------------------------------------
 
 #[test]
@@ -168,6 +219,46 @@ fn manual_infeasible_placement_is_not_runnable_with_gpu_memory() {
     assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
     assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_GPU_MEMORY));
     assert_eq!(plan.gpu_layers, 32);
+    // No reduction helps while the placement is pinned: even the smallest
+    // KV (1 slot, 1 token) still overshoots 2 GiB VRAM.
+    assert!(plan.warnings.is_empty());
+}
+
+#[test]
+fn manual_gpu_rejection_can_report_a_remediation() {
+    // Pinned MANUAL layers stay pinned, but a KV reduction can still make
+    // the pinned placement fit: kv 12 GiB -> 3 GiB fits 24 GiB VRAM.
+    let mut req = base_request();
+    req.runtime_profile = "MANUAL".to_string();
+    req.manual_gpu_layers = Some(32);
+    req.slots = 4;
+    req.kv_bytes_per_slot_token = 768 * 1024; // 4 * 4096 * 768 KiB = 12 GiB
+    let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
+    assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
+    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_GPU_MEMORY));
+    assert_eq!(plan.warnings.len(), 1);
+    assert_eq!(plan.warnings[0].suggestion_kind, "reduce_slots");
+    assert!(
+        plan.warnings[0]
+            .expected_effect
+            .starts_with("Full-GPU placement fits"),
+        "effect names the resulting placement: {}",
+        plan.warnings[0].expected_effect
+    );
+}
+
+#[test]
+fn manual_cpu_rejection_reports_host_memory() {
+    // A rejected pinned CPU placement (g == 0) must still carry the
+    // limiting resource instead of leaving it unset.
+    let mut req = base_request();
+    req.runtime_profile = "MANUAL".to_string();
+    req.manual_gpu_layers = Some(0);
+    req.available_host_memory_bytes = 64 * MIB; // weights alone don't fit
+    let plan = evaluate_plan_at(&req, fixed_time()).unwrap();
+    assert_eq!(plan.execution_class, EXECUTION_CLASS_NOT_RUNNABLE);
+    assert_eq!(plan.gpu_layers, 0);
+    assert_eq!(plan.limiting_resource, Some(LIMITING_RESOURCE_HOST_MEMORY));
     assert!(plan.warnings.is_empty());
 }
 
@@ -236,10 +327,32 @@ fn unknown_json_fields_are_rejected() {
         "hidden_size": 64, "vocab_size": 1000,
         "compute_capability": "8.6", "driver_version": "1", "gpu_uuid": "g",
         "total_memory_bytes": 1073741824, "available_host_memory_bytes": 1073741824,
+        "external_committed_bytes": 0,
         "typo_field": 7
     }"#;
     let parsed: Result<DryRunRequest, _> = serde_json::from_str(json);
     assert!(parsed.is_err(), "deny_unknown_fields must reject typos");
+}
+
+#[test]
+fn usage_fields_require_explicit_measurement() {
+    // external_committed_bytes has no serde default: an omitted observation
+    // must not be read as free (RT-ADM-002, RT-MEM-004, fail-closed).
+    let json = r#"{
+        "model_id": "m", "model_revision": "r", "runtime_profile": "EXACT",
+        "slots": 1, "context_limit_tokens": 128, "kv_format": "q8_0",
+        "micro_batch": 1, "capability_matrix_revision": "cm",
+        "total_layers": 4, "per_layer_weight_bytes": 1048576,
+        "non_layer_weight_bytes": 0, "kv_bytes_per_slot_token": 1024,
+        "hidden_size": 64, "vocab_size": 1000,
+        "compute_capability": "8.6", "driver_version": "1", "gpu_uuid": "g",
+        "total_memory_bytes": 8589934592, "available_host_memory_bytes": 8589934592
+    }"#;
+    let parsed: Result<DryRunRequest, _> = serde_json::from_str(json);
+    assert!(
+        parsed.is_err(),
+        "omitted external_committed_bytes must fail closed"
+    );
 }
 
 #[test]
@@ -252,7 +365,8 @@ fn optional_usage_fields_default_fail_safe() {
         "non_layer_weight_bytes": 0, "kv_bytes_per_slot_token": 1024,
         "hidden_size": 64, "vocab_size": 1000,
         "compute_capability": "8.6", "driver_version": "1", "gpu_uuid": "g",
-        "total_memory_bytes": 8589934592, "available_host_memory_bytes": 8589934592
+        "total_memory_bytes": 8589934592, "available_host_memory_bytes": 8589934592,
+        "external_committed_bytes": 0
     }"#;
     let req: DryRunRequest = serde_json::from_str(json).unwrap();
     assert_eq!(req.external_committed_bytes, 0);

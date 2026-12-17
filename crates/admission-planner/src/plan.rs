@@ -104,27 +104,19 @@ pub fn evaluate_plan_at(
     })?;
     let kv_cache_bytes = budget::kv_cache_bytes(req)?;
 
-    // Placement selection: the largest feasible GPU layer count `g` in
-    // 1..=total_layers, then the CPU-only fallback `g == 0`. `MANUAL` pins
-    // `g` to `manual_gpu_layers` and applies the same budget rules
-    // (RT-MEM-007). `limiting` names the resource that ruled placement out
+    // Placement selection via the shared selector (AC-003..AC-006,
+    // RT-MEM-007). `limiting` names the resource that ruled placement out
     // when nothing fits.
-    let mut selected: Option<u64>;
+    let selected = select_placement(req, total_layers)?;
     let mut limiting: Option<&'static str> = None;
     let mut manual_gpu_report: Option<u64> = None;
-    if req.runtime_profile == "MANUAL" {
-        let g =
-            u64::try_from(req.manual_gpu_layers.expect("validated in-range")).map_err(|_| {
-                PlannerError::Overflow {
-                    term: "manual_gpu_layers",
-                }
-            })?;
-        if g == 0 {
-            selected = budget::cpu_placement_fits(req)?.then_some(0);
-        } else if budget::gpu_placement_fits(req, g)? {
-            selected = Some(g);
-        } else {
-            selected = None;
+    if selected.is_none() {
+        let pinned = req.runtime_profile == "MANUAL";
+        let g = pinned_manual_layers(req);
+        if pinned && g > 0 {
+            // A rejected pinned GPU placement reports which budget failed;
+            // a rejected CPU placement (g == 0 or automatic fallback) is
+            // host-memory limited.
             limiting = Some(
                 if budget::vram_required_bytes(req, g)? > req.total_memory_bytes {
                     LIMITING_RESOURCE_GPU_MEMORY
@@ -133,19 +125,7 @@ pub fn evaluate_plan_at(
                 },
             );
             manual_gpu_report = Some(g);
-        }
-    } else {
-        selected = None;
-        for g in (1..=total_layers).rev() {
-            if budget::gpu_placement_fits(req, g)? {
-                selected = Some(g);
-                break;
-            }
-        }
-        if selected.is_none() && budget::cpu_placement_fits(req)? {
-            selected = Some(0);
-        }
-        if selected.is_none() {
+        } else {
             limiting = Some(LIMITING_RESOURCE_HOST_MEMORY);
         }
     }
@@ -209,11 +189,9 @@ pub fn evaluate_plan_at(
             };
             execution_class = EXECUTION_CLASS_NOT_RUNNABLE;
             backend = BACKEND_ROUTE_NONE;
-            warnings = if manual_gpu_report.is_some() {
-                Vec::new()
-            } else {
-                remediation_warnings(req)?
-            };
+            // Remediation runs for every rejected placement, including a
+            // rejected pinned MANUAL GPU layer count.
+            warnings = remediation_warnings(req, total_layers)?;
         }
     }
 
@@ -256,39 +234,73 @@ pub fn evaluate_plan_at(
     })
 }
 
-/// AC-006 remediation: when no placement fits, check in closed form whether
-/// reducing `slots` to 1 or the context limit to 1 would make the CPU-only
-/// placement feasible, and report the first such reduction as a structured
-/// warning. When neither reduction helps, there is no safe remediation and
-/// the warning list stays empty.
-fn remediation_warnings(req: &DryRunRequest) -> Result<Vec<AdvisoryWarning>, PlannerError> {
-    if req.slots > 1 {
-        let mut reduced = req.clone();
-        reduced.slots = 1;
-        if budget::cpu_placement_fits(&reduced)? {
-            return Ok(vec![AdvisoryWarning {
-                suggestion_kind: "reduce_slots".to_string(),
-                field: "slots".to_string(),
-                target_value: "1".to_string(),
-                expected_effect: format!(
-                    "CPU-only placement fits host memory with 1 slot (KV cache shrinks from {} to {} bytes)",
-                    budget::kv_cache_bytes(req)?,
-                    budget::kv_cache_bytes(&reduced)?
-                ),
-                kb_id: String::new(),
-            }]);
+/// The largest feasible GPU layer count for the request, or the CPU-only
+/// fallback `Some(0)` when the request fits on host memory.
+///
+/// `MANUAL` pins `g` to `manual_gpu_layers` (the budget rules still apply,
+/// RT-MEM-007); the automatic profile searches downward from all-GPU and
+/// falls back to CPU placement. Returns `Ok(None)` when no placement fits.
+pub(crate) fn select_placement(
+    req: &DryRunRequest,
+    total_layers: u64,
+) -> Result<Option<u64>, PlannerError> {
+    if req.runtime_profile == "MANUAL" {
+        let g = pinned_manual_layers(req);
+        return Ok(budget::gpu_placement_fits(req, g)?.then_some(g));
+    }
+    for g in (1..=total_layers).rev() {
+        if budget::gpu_placement_fits(req, g)? {
+            return Ok(Some(g));
         }
     }
-    if req.context_limit_tokens > 1 {
+    Ok(budget::cpu_placement_fits(req)?.then_some(0))
+}
+
+fn pinned_manual_layers(req: &DryRunRequest) -> u64 {
+    u64::try_from(req.manual_gpu_layers.unwrap_or(0)).unwrap_or(u64::MAX)
+}
+
+/// AC-006 remediation: when no placement fits, check in closed form whether
+/// reducing `slots` to 1 or the context limit to 1 would make the request
+/// runnable — under any automatic placement, or under the pinned `MANUAL`
+/// layer count — and report the first such reduction as a structured
+/// warning. When neither reduction helps, there is no safe remediation and
+/// the warning list stays empty.
+fn remediation_warnings(
+    req: &DryRunRequest,
+    total_layers: u64,
+) -> Result<Vec<AdvisoryWarning>, PlannerError> {
+    for (field, kind, current) in [
+        ("slots", "reduce_slots", req.slots),
+        (
+            "context_limit_tokens",
+            "reduce_context",
+            req.context_limit_tokens,
+        ),
+    ] {
+        if current <= 1 {
+            continue;
+        }
         let mut reduced = req.clone();
-        reduced.context_limit_tokens = 1;
-        if budget::cpu_placement_fits(&reduced)? {
+        if field == "slots" {
+            reduced.slots = 1;
+        } else {
+            reduced.context_limit_tokens = 1;
+        }
+        if let Some(g) = select_placement(&reduced, total_layers)? {
+            let placement = if g == 0 {
+                "CPU-only placement"
+            } else if g == total_layers {
+                "Full-GPU placement"
+            } else {
+                "GPU/RAM hybrid placement"
+            };
             return Ok(vec![AdvisoryWarning {
-                suggestion_kind: "reduce_context".to_string(),
-                field: "context_limit_tokens".to_string(),
+                suggestion_kind: kind.to_string(),
+                field: field.to_string(),
                 target_value: "1".to_string(),
                 expected_effect: format!(
-                    "CPU-only placement fits host memory with a 1-token context limit (KV cache shrinks from {} to {} bytes)",
+                    "{placement} fits after the reduction (KV cache shrinks from {} to {} bytes)",
                     budget::kv_cache_bytes(req)?,
                     budget::kv_cache_bytes(&reduced)?
                 ),

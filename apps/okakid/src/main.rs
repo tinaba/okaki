@@ -415,20 +415,29 @@ async fn admin_engine_reset(
 }
 
 /// Dry-run admission planning (PR-031, RT-ADM-001..003). Strictly
-/// side-effect free: no state, registry, audit, or engine interaction —
-/// rejections are reported as OKK-ADM-0002 and change nothing.
+/// side-effect free: no state, registry, audit, or engine interaction.
+/// Every failure mode — malformed JSON, missing or unknown fields,
+/// out-of-range literals, planner rejections — is reported as the
+/// registry-coded OKK-ADM-0002 with HTTP 422 (RT-ADMGT-004) and changes
+/// nothing, so the body is parsed manually instead of via the `Json`
+/// extractor (whose rejection would lose the error code).
 async fn admin_admission_dry_run(
-    Json(req): Json<DryRunRequest>,
+    body: axum::body::Bytes,
 ) -> Result<Json<AdmissionPlan>, (StatusCode, Json<ApiError>)> {
-    evaluate_plan(&req).map(Json).map_err(|err| {
+    let rejected = |message: String| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(ApiError {
                 code: codes::OKK_ADM_0002,
-                message: err.to_string(),
+                message,
             }),
         )
-    })
+    };
+    let req: DryRunRequest = serde_json::from_slice(&body)
+        .map_err(|err| rejected(format!("invalid request body: {err}")))?;
+    evaluate_plan(&req)
+        .map(Json)
+        .map_err(|err| rejected(err.to_string()))
 }
 
 fn app_router(state: AppState) -> Router {
@@ -766,22 +775,11 @@ mod tests {
             .await
             .unwrap();
         let status = response.status();
-        let content_type = response
-            .headers()
-            .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .unwrap();
-        // Extractor rejections come back as text/plain; only JSON bodies
-        // carry the registry-coded payload.
-        let value = if content_type.contains("application/json") {
-            serde_json::from_slice(&bytes).unwrap()
-        } else {
-            serde_json::Value::Null
-        };
+        // Every dry-run response (plan or coded rejection) is JSON.
+        let value = serde_json::from_slice(&bytes).unwrap();
         (status, value)
     }
 
@@ -843,14 +841,37 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(payload["code"], "OKK-ADM-0002");
 
-        body = dry_run_body();
+        // Unknown fields, missing required fields, and malformed bodies all
+        // come back as the registry-coded error, never an uncoded response.
+        let mut body = dry_run_body();
         body["typo_field"] = serde_json::json!(7);
         let (status, payload) = post_dry_run(body).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(
-            payload.get("code").is_none(),
-            "extractor rejection carries no registry code"
-        );
+        assert_eq!(payload["code"], "OKK-ADM-0002");
+
+        let mut body = dry_run_body();
+        body.as_object_mut()
+            .unwrap()
+            .remove("kv_bytes_per_slot_token");
+        let (status, payload) = post_dry_run(body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["code"], "OKK-ADM-0002");
+
+        let response = dry_run_router()
+            .oneshot(
+                axum::http::Request::post("/admin/v1/admission/dry-run")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from("{not json"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["code"], "OKK-ADM-0002");
     }
 
     #[tokio::test]
@@ -874,5 +895,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["code"], "OKK-ADM-0002");
     }
 }

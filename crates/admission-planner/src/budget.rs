@@ -6,12 +6,15 @@
 //!                  + fragmentation_reserve + safety_reserve + display_reserve
 //! RAM_required(g)  = weights_host(g) + pinned_staging_pool + runtime_fixed
 //!                  + kv_overflow_headroom (CAPACITY profiles only)
+//!                  + activation_peak (g == 0 only)
 //! ```
 //!
 //! `g` is the number of transformer layers placed on the GPU. For `g == 0`
 //! (CPU placement) there is no VRAM requirement, and the KV cache is
 //! host-resident, so `kv_cache_bytes` is accounted in `RAM_required(0)`
-//! instead (a CPU plan that ignores its KV cache would over-commit RAM).
+//! instead (a CPU plan that ignores its KV cache would over-commit RAM). For
+//! the same reason, CPU-resident activations (RT-MEM-003) are charged to
+//! `RAM_required(0)`; GPU-resident activations stay in `VRAM_required`.
 //!
 //! The reserve constants below are planner-level defaults required to make
 //! the model computable before the compatibility matrix carries measured
@@ -187,11 +190,17 @@ pub fn ram_required_bytes(req: &DryRunRequest, gpu_layers: u64) -> Result<u64, P
             term: "ram_required",
         })?;
     if gpu_layers == 0 {
-        return host
+        let mut total = host
             .checked_add(kv_cache_bytes(req)?)
             .ok_or(PlannerError::Overflow {
                 term: "ram_required",
-            });
+            })?;
+        total = total
+            .checked_add(activation_peak_bytes(req)?)
+            .ok_or(PlannerError::Overflow {
+                term: "ram_required",
+            })?;
+        return Ok(total);
     }
     if req.runtime_profile == "CAPACITY" {
         return host
