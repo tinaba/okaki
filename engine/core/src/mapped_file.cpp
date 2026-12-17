@@ -5,6 +5,11 @@
 #include <utility>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+// Keep windows.h from defining min/max macros: in the unity build they leak
+// into sibling translation units and break std::max / numeric_limits<>::max.
+#define NOMINMAX
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
