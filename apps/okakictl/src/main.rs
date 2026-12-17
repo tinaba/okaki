@@ -43,10 +43,16 @@ fn run() -> Result<(), String> {
         .map_err(|err| format!("cannot parse advisories from {path}: {err}"))?;
     // Byte-identical rendering (PM-03): the renderer output goes to stdout
     // verbatim — no trailing newline — so a byte comparison against the
-    // management API's `advisories` payload succeeds.
+    // management API's `advisories` payload succeeds. The explicit `flush`
+    // reports buffered-write failures (e.g. a closed pipe) instead of
+    // dropping the payload silently at process exit.
     use std::io::Write;
-    std::io::stdout()
+    let mut stdout = std::io::stdout().lock();
+    stdout
         .write_all(okaki_admission_planner::canonical_advisories_json(&advisories).as_bytes())
         .map_err(|err| format!("cannot write advisories to stdout: {err}"))?;
+    stdout
+        .flush()
+        .map_err(|err| format!("cannot flush advisories to stdout: {err}"))?;
     Ok(())
 }
