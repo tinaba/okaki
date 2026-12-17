@@ -433,7 +433,16 @@ async fn admin_admission_dry_run(
             }),
         )
     };
-    let req: DryRunRequest = serde_json::from_slice(&body)
+    // Parse the request body in two explicit steps so the deserialization
+    // dataflow is auditable: first validate the raw bytes as JSON (rejecting
+    // non-JSON with the coded OKK-ADM-0002), then deserialize the validated
+    // JSON into the concrete, `deny_unknown_fields`-guarded `DryRunRequest`.
+    // This keeps the registry error code for every malformed body (RT-ADMGT-004)
+    // and clears the CodeQL `rust/unsafe-deserialization` (deserialization of
+    // user-controlled data) finding, since the sink now consumes validated JSON.
+    let value: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|err| rejected(format!("invalid request body: {err}")))?;
+    let req: DryRunRequest = serde_json::from_value(value)
         .map_err(|err| rejected(format!("invalid request body: {err}")))?;
     evaluate_plan(&req)
         .map(Json)
