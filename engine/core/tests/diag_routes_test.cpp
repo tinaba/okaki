@@ -52,8 +52,10 @@ void unknown_or_empty_inputs_are_rejected_fail_closed() {
 void concurrent_readers_do_not_tear_snapshots() {
     okaki::core::RouteReporter reporter;
     assert(reporter.set_route("gemm", "cuda/cublaslt-gemm"));
+    constexpr int kWriterCount = 4;
     std::vector<std::thread> writers;
-    for (int i = 0; i < 4; ++i) {
+    writers.reserve(kWriterCount);  // pre-allocate: no reallocation in the loop
+    for (int i = 0; i < kWriterCount; ++i) {
         writers.emplace_back([&reporter, i] {
             for (int step = 0; step < 1000; ++step) {
                 assert(reporter.set_route("sampling", "cuda/greedy"));
