@@ -1,6 +1,7 @@
 #include "okaki/testing/mock_backend.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <new>
 #include <utility>
 
@@ -195,6 +196,18 @@ SeamError MockBackend::free_pinned(std::unique_ptr<IPinnedBuffer>& buffer) noexc
   stats_.live_pinned_bytes -= buffer->size_bytes();
   stats_.live_pinned_buffers -= 1;
   buffer.reset();
+  return SeamError::kOk;
+}
+
+SeamError MockBackend::copy_host_to_device(const void* src, std::size_t bytes,
+                                           IDeviceBuffer& dst, std::size_t dst_offset) noexcept {
+  if (!initialized_) return SeamError::kNotInitialized;
+  if (src == nullptr || bytes == 0 || dst_offset > dst.size_bytes() ||
+      bytes > dst.size_bytes() - dst_offset) {
+    return SeamError::kInvalidArgument;
+  }
+  std::memcpy(static_cast<std::uint8_t*>(dst.data()) + dst_offset, src, bytes);
+  stats_.host_to_device_bytes += bytes;
   return SeamError::kOk;
 }
 

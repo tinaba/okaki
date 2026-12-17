@@ -36,6 +36,7 @@ struct MockBackendStats {
   std::size_t live_pinned_bytes = 0;
   std::size_t live_device_buffers = 0;
   std::size_t live_pinned_buffers = 0;
+  std::size_t host_to_device_bytes = 0;
   std::size_t synchronize_calls = 0;
   std::size_t gemm_calls = 0;
   std::size_t gemm_cache_hits = 0;
@@ -56,6 +57,9 @@ class MockBackend final : public IBackend {
   SeamError free_device(std::unique_ptr<IDeviceBuffer>& buffer) noexcept override;
   SeamError allocate_pinned(std::size_t bytes, std::unique_ptr<IPinnedBuffer>& out) noexcept override;
   SeamError free_pinned(std::unique_ptr<IPinnedBuffer>& buffer) noexcept override;
+
+  SeamError copy_host_to_device(const void* src, std::size_t bytes,
+                                IDeviceBuffer& dst, std::size_t dst_offset) noexcept override;
 
   SeamError create_stream(std::unique_ptr<IStream>& out) noexcept override;
   SeamError create_event(std::unique_ptr<IEvent>& out) noexcept override;

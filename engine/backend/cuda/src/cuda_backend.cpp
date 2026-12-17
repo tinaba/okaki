@@ -573,6 +573,18 @@ class CudaBackend final : public IBackend {
     return SeamError::kOk;
   }
 
+  SeamError copy_host_to_device(const void* src, std::size_t bytes,
+                                IDeviceBuffer& dst, std::size_t dst_offset) noexcept override {
+    if (!initialized_) return SeamError::kNotInitialized;
+    if (src == nullptr || bytes == 0 || dst_offset > dst.size_bytes() ||
+        bytes > dst.size_bytes() - dst_offset) {
+      return SeamError::kInvalidArgument;
+    }
+    void* dst_ptr = static_cast<std::uint8_t*>(dst.data()) + dst_offset;
+    const int status = cudaMemcpy(dst_ptr, src, bytes, cudaMemcpyHostToDevice);
+    return translate_cuda_status(static_cast<int>(status));
+  }
+
   SeamError synchronize() noexcept override {
     return translate_cuda_status(static_cast<int>(cudaDeviceSynchronize()));
   }
@@ -614,6 +626,9 @@ class StubCudaBackend final : public IBackend {
     return SeamError::kUnsupported;
   }
   SeamError create_event(std::unique_ptr<IEvent>&) noexcept override {
+    return SeamError::kUnsupported;
+  }
+  SeamError copy_host_to_device(const void*, std::size_t, IDeviceBuffer&, std::size_t) noexcept override {
     return SeamError::kUnsupported;
   }
   SeamError synchronize() noexcept override { return SeamError::kUnsupported; }
