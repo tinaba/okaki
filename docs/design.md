@@ -260,6 +260,8 @@ Profile behavior: `EXACT`/`PERFORMANCE`/`CAPACITY`/`BEST_EFFORT`/`MANUAL` constr
 
 `plan_digest = SHA-256(canonical-JSON(model_revision, runtime_profile, hardware_snapshot_digest, capability_matrix_revision, kv_format, slots, context_limit, micro_batch, backend_route))`. Apply-time revalidation re-hashes inputs and rejects on mismatch (RT-ADM-004/005/007); any listed input change invalidates stored plans (RT-ADM-007). Dry-run completes locally in ≤10 s for an indexed manifest (RT-ADM-001, NFR-P-007): the planner uses cached tensor-table summaries refreshed at registration; no file I/O beyond metadata reads.
 
+The `canonical-JSON` encoding rules and the per-digest input-field tables are specified in `docs/canonical-json.md`; this section fixes only where the digest is computed and which inputs it covers.
+
 ### 6.3 Capability gate
 
 Before any allocation, the planner verifies every op in the model graph resolves to a certified, profile-permitted row of the Backend Operation Capability Matrix (RT-OP-001..005, AC-008). Matrix rows are shipped data files (versioned), validated for schema completeness at load; matrix revision appears in every plan.
