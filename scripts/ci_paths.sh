@@ -7,7 +7,7 @@
 #
 # Reads a newline-separated list of repository-relative changed paths on
 # stdin and writes "<area>=true|false" lines to $GITHUB_OUTPUT (stdout if
-# unset), for the areas: rust deny engine codegen conformance docs.
+# unset), for the areas: rust deny engine codegen conformance numerical docs.
 #
 # Rationale: the build-heavy gates (Windows/Linux engine builds with vcpkg
 # gRPC, clang-tidy, Rust workspace tests) dominate Actions minutes, so the
@@ -47,13 +47,16 @@ pattern_for() {
     # core library: a core change can change the verdict the vectors assert,
     # so the corpus must re-run rather than stay green against a stale runner.
     conformance) printf '%s\n' '^tests/conformance/|^schema/|^docs/references/|^engine/core/' ;;
+    # tests/numerical/ is the driver + vectors; engine/kernels/ holds the
+    # runner and the kernels it proves, so either side must re-run the suite.
+    numerical) printf '%s\n' '^tests/numerical/|^engine/kernels/|^schema/capability/' ;;
     docs)    printf '%s\n' '^docs/requirements\.md$|^scripts/(validate_requirements\.py|pr_policy\.sh)$' ;;
     ci)      printf '%s\n' "^\.github/workflows/${workflow}\.yml$|^scripts/ci_paths\.sh$" ;;
     *)       printf 'unknown area: %s\n' "$1" >&2; exit 2 ;;
   esac
 }
 
-areas="rust deny engine codegen conformance docs"
+areas="rust deny engine codegen conformance numerical docs"
 
 # --- visibility: what was inspected ----------------------------------------
 count="$(wc -l < "$changed" | tr -d '[:space:]')"

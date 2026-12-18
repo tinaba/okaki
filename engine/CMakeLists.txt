@@ -43,6 +43,9 @@ if(MSVC)
   # the generated stubs (gcc does not). Third-party deprecation noise: drop it
   # project-wide on MSVC only, keeping /WX meaningful for our own code.
   add_compile_options(/wd4996)
+  # windows.h must never install min/max macros: the unity build leaks them
+  # into sibling TUs and breaks std::max / numeric_limits<>::max (MSVC C2589).
+  add_compile_options(-DNOMINMAX)
 endif()
 
 add_subdirectory(proto)
@@ -50,10 +53,9 @@ add_subdirectory(proto)
 enable_testing()
 add_subdirectory(testing)
 add_subdirectory(core)
+add_subdirectory(kernels)
 
-if(OKAKI_BACKEND_CUDA)
-  add_subdirectory(backend/cuda)
-endif()
+add_subdirectory(backend)
 
 add_subdirectory(gpu)
 

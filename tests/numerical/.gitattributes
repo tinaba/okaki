@@ -1,0 +1,3 @@
+# Reference vectors must stay byte-identical across checkouts (the runner and
+# the CI determinism check compare exact bytes); keep them LF in the worktree.
+*.num text eol=lf

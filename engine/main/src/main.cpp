@@ -36,6 +36,8 @@ namespace core = okaki::core;
 namespace gpu = okaki::gpu;
 using okaki::engine::DiagnosticsServiceImpl;
 using okaki::engine::EngineRuntimeState;
+using okaki::engine::GenerationSlot;
+using okaki::engine::InferenceServiceImpl;
 using okaki::engine::LifecycleServiceImpl;
 
 namespace {
@@ -147,6 +149,7 @@ int run() {
     // unreadable or malformed file) settles into COMPAT_FAIL_CLOSED rather
     // than crashing or pretending to serve.
     EngineRuntimeState state;
+    GenerationSlot slot;
     core::CompatMatrix matrix;
     std::string parse_error;
     const std::string yaml_text = read_file(matrix_path);
@@ -168,13 +171,17 @@ int run() {
     int selected_port = 0;
     builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(),
                              &selected_port);
-    LifecycleServiceImpl lifecycle(&state, token);
+    LifecycleServiceImpl lifecycle(&state, &slot, token);
     // diag-routes reporter (RT-OP-006): backend/kernels register their
     // selected routes here at load time; Health surfaces the snapshot.
     core::RouteReporter route_reporter;
     DiagnosticsServiceImpl diagnostics(&state, &route_reporter, token);
+    // No weights are provisioned yet (model provisioning lands with a later
+    // M5 PR); the null provider keeps generation fail-closed via kNoExecutor.
+    InferenceServiceImpl inference(&slot, nullptr, token);
     builder.RegisterService(&lifecycle);
     builder.RegisterService(&diagnostics);
+    builder.RegisterService(&inference);
     std::unique_ptr<grpc::Server> server(builder.BuildAndStart());
     if (server == nullptr || selected_port == 0) {
         std::cerr << "okaki-engine: failed to start gRPC server\n";

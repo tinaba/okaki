@@ -9,10 +9,15 @@ add_library(okaki_core STATIC
   src/bpe_merges.cpp
   src/chat_template_parse.cpp
   src/chat_template_render.cpp
-  src/sha256.cpp)
+  src/mapped_file.cpp
+  src/sha256.cpp
+  src/weight_loader.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
 target_compile_features(okaki_core PUBLIC cxx_std_20)
+# The weight loader places tensors through the backend seam (PR-039,
+# RT-MEM-001); the seam types are part of okaki_core's public surface.
+target_link_libraries(okaki_core PUBLIC okaki_backend_seam)
 
 add_executable(version_test tests/version_test.cpp)
 target_link_libraries(version_test PRIVATE okaki_core okaki_test_support)
@@ -70,6 +75,12 @@ target_link_libraries(okaki_conformance_runner PRIVATE okaki_core)
 add_executable(sha256_test tests/sha256_test.cpp)
 target_link_libraries(sha256_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME sha256_test COMMAND sha256_test)
+
+# Weight placement runs against the mock backend seam (PR-039), so the test
+# double is a link dependency here rather than in the backend directory.
+add_executable(weight_loader_test tests/weight_loader_test.cpp)
+target_link_libraries(weight_loader_test PRIVATE okaki_core okaki_test_backends okaki_test_support)
+add_test(NAME weight_loader_test COMMAND weight_loader_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
