@@ -354,3 +354,13 @@ errors:
     http: 422
     runbook: docs/runbooks/chat-template-rejected.md
     requirement: "TF-02, RT-ADM-002 (design §7.3)"
+
+  - code: OKK-SRV-WAIT-TIMEOUT
+    severity: error
+    component: SRV
+    explanation: "A queued request waited longer than the configured queue-wait timeout without reaching a batch slot and was dropped from the queue."
+    remediation: "Treat as a structured timeout response; the client may retry. Sustained timeouts mean the queue is chronically over capacity: check concurrency and the documented queue bound, or reduce offered load."
+    kb: OKK-KB-0030
+    http: 408
+    runbook: docs/runbooks/queue-wait-timeout.md
+    requirement: "RT-SRV-006, AC-010 (design §7.1)"
