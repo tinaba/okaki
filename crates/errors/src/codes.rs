@@ -25,6 +25,11 @@ pub const OKK_SEC_0102: &str = "OKK-SEC-0102";
 pub const OKK_MDL_GGUF_NOT_GGUF: &str = "OKK-MDL-GGUF-NOT-GGUF";
 pub const OKK_MDL_GGUF_MALFORMED: &str = "OKK-MDL-GGUF-MALFORMED";
 pub const OKK_MDL_GGUF_TOO_LARGE: &str = "OKK-MDL-GGUF-TOO-LARGE";
+pub const OKK_MDL_REG_MANIFEST_INVALID: &str = "OKK-MDL-REG-MANIFEST-INVALID";
+pub const OKK_MDL_REG_FILE_ABSENT: &str = "OKK-MDL-REG-FILE-ABSENT";
+pub const OKK_MDL_REG_DIGEST_MISMATCH: &str = "OKK-MDL-REG-DIGEST-MISMATCH";
+pub const OKK_MDL_REG_CONFLICT: &str = "OKK-MDL-REG-CONFLICT";
+pub const OKK_MDL_REG_IO: &str = "OKK-MDL-REG-IO";
 pub const OKK_SEC_0103: &str = "OKK-SEC-0103";
 pub const OKK_TPL_UNSUPPORTED: &str = "OKK-TPL-UNSUPPORTED";
 pub const OKK_TPL_LIMIT: &str = "OKK-TPL-LIMIT";
@@ -56,6 +61,11 @@ pub const ALL_CODES: &[&str] = &[
     OKK_MDL_GGUF_NOT_GGUF,
     OKK_MDL_GGUF_MALFORMED,
     OKK_MDL_GGUF_TOO_LARGE,
+    OKK_MDL_REG_MANIFEST_INVALID,
+    OKK_MDL_REG_FILE_ABSENT,
+    OKK_MDL_REG_DIGEST_MISMATCH,
+    OKK_MDL_REG_CONFLICT,
+    OKK_MDL_REG_IO,
     OKK_SEC_0103,
     OKK_TPL_UNSUPPORTED,
     OKK_TPL_LIMIT,
@@ -267,6 +277,56 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0014",
         http: 422,
         runbook: "docs/runbooks/model-gguf-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-MANIFEST-INVALID",
+        severity: "error",
+        component: "MDL",
+        explanation: "The Ready Manifest failed validation before registration: a required RT-MOD-011 field is missing or empty, the model ID or a file path is unsafe (path traversal, absolute path, duplicate), or a digest is not a lowercase SHA-256.",
+        remediation: "Fail closed and do not register; fix the manifest at its source (re-run the acquisition pipeline inputs) and retry verification.",
+        kb: "OKK-KB-0040",
+        http: 422,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-FILE-ABSENT",
+        severity: "error",
+        component: "MDL",
+        explanation: "A file listed in the Ready Manifest is absent from the staged directory, so the verify step cannot hash every declared file.",
+        remediation: "Fail closed; re-stage the acquisition (see the staging runbook) and verify again. Never register from a partial file set.",
+        kb: "OKK-KB-0041",
+        http: 404,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-DIGEST-MISMATCH",
+        severity: "error",
+        component: "MDL",
+        explanation: "A staged file's SHA-256 does not match its Ready Manifest entry, so the content is not bit-identical to what the manifest attests.",
+        remediation: "Fail closed; discard the staged content, re-acquire from the verified source, and verify again. Mismatched content is never registered or repaired in place.",
+        kb: "OKK-KB-0042",
+        http: 409,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-CONFLICT",
+        severity: "error",
+        component: "MDL",
+        explanation: "The model ID is already registered READY with a different manifest digest; the registry is immutable and one model ID maps to exactly one manifest.",
+        remediation: "Use the already-registered manifest for inference; a different content revision needs a new model ID or a deliberate operator retirement of the existing registration.",
+        kb: "OKK-KB-0043",
+        http: 409,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-IO",
+        severity: "error",
+        component: "MDL",
+        explanation: "Registration input/output or registry-database failure: the registry row insert or the atomic directory commit failed and the transaction rolled back, so nothing was exposed READY.",
+        remediation: "Fail closed; inspect disk space and registry-database state per the runbook, confirm no partial registration remains, then retry.",
+        kb: "OKK-KB-0044",
+        http: 500,
+        runbook: "docs/runbooks/model-registration-rejected.md",
     },
     ErrorSpec {
         code: "OKK-SEC-0103",
