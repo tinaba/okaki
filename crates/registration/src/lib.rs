@@ -250,6 +250,86 @@ fn sha256_file(path: &Path) -> Result<(String, u64), RegistrationError> {
     Ok((format!("{:x}", hasher.finalize()), total))
 }
 
+/// Flushes `path` to stable storage so a later durable commit really covers
+/// these bytes (RT-MOD-006): hashing reads back through the page cache and
+/// proves nothing about power-loss durability.
+fn sync_file(path: &Path) -> Result<(), RegistrationError> {
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .map_err(|e| RegistrationError::Io {
+            detail: format!("cannot open {} for sync: {e}", path.display()),
+        })?;
+    file.sync_all().map_err(|e| RegistrationError::Io {
+        detail: format!("cannot sync {}: {e}", path.display()),
+    })
+}
+
+/// Best-effort durability for the directory entries in `dir` (POSIX only;
+/// Windows has no portable directory-fsync primitive).
+fn sync_dir_entries(dir: &Path) {
+    #[cfg(unix)]
+    {
+        if let Ok(handle) = fs::File::open(dir) {
+            let _ = handle.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+}
+
+/// Refuses any symlink component between `root` and `path` (SEC-007):
+/// verification and removal must never follow a link that escapes the
+/// directory being operated on.
+fn ensure_no_symlink(root: &Path, path: &Path) -> Result<(), RegistrationError> {
+    let mut current = path.to_path_buf();
+    loop {
+        let meta = fs::symlink_metadata(&current).map_err(|e| RegistrationError::Io {
+            detail: format!("cannot inspect {}: {e}", current.display()),
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(RegistrationError::Io {
+                detail: format!(
+                    "refusing symlinked path {} (SEC-007 containment)",
+                    current.display()
+                ),
+            });
+        }
+        if current == root || !current.pop() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Hashes every manifest file under `dir` and compares size + SHA-256,
+/// refusing symlinked paths on the way (SEC-007). Used both for the temp
+/// dir after copying and for reconciling an orphaned final directory.
+fn verify_files(manifest: &ReadyManifest, dir: &Path) -> Result<(), RegistrationError> {
+    for file in &manifest.files {
+        let target = dir.join(&file.relative_path);
+        ensure_no_symlink(dir, &target)?;
+        if !target.is_file() {
+            return Err(RegistrationError::FileAbsent {
+                detail: format!("{} (expected {} bytes)", file.relative_path, file.bytes),
+            });
+        }
+        let (actual_digest, actual_bytes) = sha256_file(&target)?;
+        if actual_bytes != file.bytes || actual_digest != file.sha256 {
+            return Err(RegistrationError::DigestMismatch {
+                detail: format!(
+                    "{}: content is {actual_bytes} bytes hashing to {actual_digest}, \
+                     manifest expects {} bytes hashing to {}",
+                    file.relative_path, file.bytes, file.sha256
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// SQLite-backed model registry holding exactly the `READY` manifests
 /// (design §3.1 `registry`). Any model absent from this store is not
 /// registered, whatever the filesystem happens to hold.
@@ -397,9 +477,23 @@ impl ModelRegistry {
         // The final directory must not exist: an unregistered directory
         // squatting on the model ID is an inconsistent state, and some
         // platforms let a rename silently land inside it. Refuse before any
-        // bytes are copied (fail closed, AC-011).
+        // bytes are copied (fail closed, AC-011). The single exception is a
+        // publish interrupted between the rename and the COMMIT: its bytes
+        // are exactly the verified content, so re-verifying the directory
+        // and completing the row makes the retry converge instead of
+        // wedging permanently (AC-011 recoverability).
         let final_dir = models_root.join(&manifest.model_id);
         if final_dir.exists() {
+            if verify_files(manifest, &final_dir).is_ok() {
+                let registered_at = now_unix_ms();
+                self.insert_model_row(manifest, &digest, registered_at)?;
+                return Ok(RegisteredModel {
+                    model_id: manifest.model_id.clone(),
+                    manifest: manifest.clone(),
+                    manifest_digest: digest.to_string(),
+                    registered_at_unix_ms: registered_at,
+                });
+            }
             return Err(RegistrationError::Io {
                 detail: format!(
                     "target {} already exists but {} is not registered",
@@ -438,6 +532,9 @@ impl ModelRegistry {
                     detail: format!("{} (expected {} bytes)", file.relative_path, file.bytes),
                 });
             }
+            // SEC-007: a staged file reached through a symlink could point
+            // outside the staging area; refuse instead of following it.
+            ensure_no_symlink(staged_dir, &source)?;
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| RegistrationError::Io {
                     detail: format!("cannot create {}: {e}", parent.display()),
@@ -450,16 +547,53 @@ impl ModelRegistry {
                     target.display()
                 ),
             })?;
-            let (actual_digest, actual_bytes) = sha256_file(&target)?;
-            if actual_bytes != file.bytes || actual_digest != file.sha256 {
-                return Err(RegistrationError::DigestMismatch {
-                    detail: format!(
-                        "{}: staged content is {actual_bytes} bytes hashing to {actual_digest}, \
-                         manifest expects {} bytes hashing to {}",
-                        file.relative_path, file.bytes, file.sha256
-                    ),
-                });
-            }
+            // Durability (RT-MOD-006): flush the copy to stable storage
+            // before the READY row can commit; the hash below reads back
+            // through the page cache and proves nothing about power loss.
+            sync_file(&target)?;
+        }
+        verify_files(manifest, temp_dir)
+    }
+
+    /// Records the READY row for a final directory that `register` proved
+    /// re-verifies exactly (orphan reconciliation after an interrupted
+    /// commit). The row write is transactional and rolls back explicitly on
+    /// failure.
+    fn insert_model_row(
+        &self,
+        manifest: &ReadyManifest,
+        digest: &str,
+        registered_at: u64,
+    ) -> Result<(), RegistrationError> {
+        let manifest_json = serde_json::to_string(manifest).map_err(|e| RegistrationError::Io {
+            detail: format!("manifest is not serializable: {e}"),
+        })?;
+        self.connection
+            .execute("BEGIN IMMEDIATE", [])
+            .map_err(Self::statement_error)?;
+        let insert = self.connection.execute(
+            "INSERT INTO models (model_id, manifest_json, manifest_digest, \
+             registered_at_unix_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                manifest.model_id,
+                manifest_json,
+                digest,
+                registered_at as i64
+            ],
+        );
+        if let Err(err) = insert {
+            // A concurrent registration may have recorded the same row; the
+            // retry of register() then resolves it idempotently.
+            let _ = self.connection.execute("ROLLBACK", []);
+            return Err(RegistrationError::Io {
+                detail: format!("cannot insert registry row: {err}"),
+            });
+        }
+        if let Err(err) = self.connection.execute("COMMIT", []) {
+            let _ = self.connection.execute("ROLLBACK", []);
+            return Err(RegistrationError::Io {
+                detail: format!("cannot commit registration: {err}"),
+            });
         }
         Ok(())
     }
@@ -497,9 +631,15 @@ impl ModelRegistry {
                 detail: format!("cannot insert registry row: {err}"),
             });
         }
+        // Durability: the file contents were synced in copy_and_verify; make
+        // the temp directory's entries durable too so the rename moves real
+        // on-disk inodes (POSIX best effort).
+        sync_dir_entries(temp_dir);
         // The rename is inside the transaction: a failure rolls the row back,
         // and a crash after COMMIT can only follow a completed rename, so a
         // READY row never points at a missing directory created by this call.
+        // (A crash between the rename and the COMMIT leaves an orphan
+        // directory, which the next register() reconciles by re-verification.)
         if let Err(err) = fs::rename(temp_dir, &final_dir) {
             let _ = self.connection.execute("ROLLBACK", []);
             return Err(RegistrationError::Io {
@@ -509,11 +649,18 @@ impl ModelRegistry {
                 ),
             });
         }
-        self.connection
-            .execute("COMMIT", [])
-            .map_err(|e| RegistrationError::Io {
-                detail: format!("cannot commit registration: {e}"),
-            })?;
+        sync_dir_entries(models_root);
+        if let Err(err) = self.connection.execute("COMMIT", []) {
+            // SQLITE_BUSY on COMMIT can leave the transaction open: roll it
+            // back explicitly so no later read on this connection can see a
+            // row that never committed (a false READY), and remove the
+            // directory this call published so a retry starts clean.
+            let _ = self.connection.execute("ROLLBACK", []);
+            let _ = fs::remove_dir_all(&final_dir);
+            return Err(RegistrationError::Io {
+                detail: format!("cannot commit registration: {err}"),
+            });
+        }
         Ok(RegisteredModel {
             model_id: manifest.model_id.clone(),
             manifest: manifest.clone(),

@@ -250,6 +250,80 @@ fn persistence_survives_reopen_and_lists_ready_models() {
 }
 
 #[test]
+fn interrupted_commit_orphan_directory_is_reconciled_on_retry() {
+    let root = temp_root("orphan-reconcile");
+    let staged = stage(&root, &[("model.gguf", MODEL_A)]);
+    let manifest = manifest("model-a", &[("model.gguf", MODEL_A)]);
+    let db_path = root.join("registry.sqlite");
+    let models_root = root.join("models");
+    // Simulate a crash between the directory rename and the COMMIT: the
+    // final directory exists with exactly the verified bytes, but no row.
+    fs::create_dir_all(models_root.join("model-a")).unwrap();
+    fs::copy(
+        staged.join("model.gguf"),
+        models_root.join("model-a/model.gguf"),
+    )
+    .unwrap();
+
+    // The retry reconciles: re-verify the bytes, then record the row.
+    let registry = ModelRegistry::open(&db_path).unwrap();
+    let registered = registry
+        .register(&manifest, &staged, &models_root)
+        .expect("orphan with verified bytes must reconcile");
+    assert_eq!(registered.model_id, "model-a");
+    assert!(registry.get("model-a").unwrap().is_some());
+
+    // The reconciled row is durable and survives a reopen.
+    drop(registry);
+    let registry = ModelRegistry::open(&db_path).unwrap();
+    assert_eq!(registry.list().unwrap().len(), 1);
+    drop(registry);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn orphan_directory_with_unverified_bytes_is_still_refused() {
+    let root = temp_root("orphan-corrupt");
+    let staged = stage(&root, &[("model.gguf", MODEL_A)]);
+    let manifest = manifest("model-a", &[("model.gguf", MODEL_A)]);
+    let registry = ModelRegistry::open_in_memory();
+    let models_root = root.join("models");
+    fs::create_dir_all(models_root.join("model-a")).unwrap();
+    fs::write(models_root.join("model-a/model.gguf"), MODEL_B).unwrap();
+
+    let err = registry
+        .register(&manifest, &staged, &models_root)
+        .expect_err("an orphan whose bytes do not verify must stay refused");
+    assert!(matches!(err, RegistrationError::Io { .. }));
+    assert!(registry.get("model-a").unwrap().is_none());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_staged_file_is_refused() {
+    let root = temp_root("symlink-staged");
+    let staged = stage(&root, &[("model.gguf", MODEL_A)]);
+    let manifest = manifest("model-a", &[("model.gguf", MODEL_A)]);
+    let registry = ModelRegistry::open_in_memory();
+    let models_root = root.join("models");
+    // A link in the staged tree pointing outside the staging area must be
+    // refused, never followed (SEC-007).
+    let outside = root.join("outside.gguf");
+    fs::write(&outside, MODEL_A).unwrap();
+    fs::remove_file(staged.join("model.gguf")).unwrap();
+    std::os::unix::fs::symlink(&outside, staged.join("model.gguf")).unwrap();
+
+    let err = registry
+        .register(&manifest, &staged, &models_root)
+        .expect_err("a symlinked staged file must be refused");
+    assert!(matches!(err, RegistrationError::Io { .. }));
+    assert!(registry.list().unwrap().is_empty());
+    assert!(!models_root.join("model-a").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn sweep_removes_only_aged_temp_directories() {
     let root = temp_root("sweep");
     let models_root = root.join("models");
