@@ -10,6 +10,7 @@
 #include "okaki/testing/assert_liveness.h"
 
 #include <cmath>
+#include <cstddef>
 #include <vector>
 
 #include <cassert>
@@ -33,8 +34,8 @@ bool near(float a, float b, float tol = kTolerance) {
 
 void test_kv_cache_round_trip() {
   // Own the buffers so the views stay valid.
-  std::vector<float> keys(2 * 4 * 2, 0.0f);
-  std::vector<float> values(2 * 4 * 2, 0.0f);
+  std::vector<float> keys(std::size_t{2} * 4 * 2, 0.0f);
+  std::vector<float> values(std::size_t{2} * 4 * 2, 0.0f);
   KVCacheView cache{keys.data(), values.data(), 2, 4, 2};
 
   const float key_src[2] = {1.5f, -2.5f};
