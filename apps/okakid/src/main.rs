@@ -1015,14 +1015,62 @@ fn model_router(services: ModelSurfaceState) -> Router {
         .with_state(services)
 }
 
+/// Loopback JSON-only guard for the model-acquisition surface (PR-058
+/// review, SEC-005): require `Content-Type: application/json` and reject a
+/// non-loopback `Origin`. A browser form post cannot carry a JSON content
+/// type without a CORS preflight that this loopback-only service never
+/// answers, and any fetch that carries an `Origin` must be same-machine, so
+/// operator consent cannot be forged cross-origin. Non-browser callers
+/// (okakictl) send explicit JSON and are unaffected.
+fn ensure_local_json_request(
+    headers: &axum::http::HeaderMap,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    use axum::http::header::{CONTENT_TYPE, ORIGIN};
+    let deny = |message: String| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message,
+            }),
+        )
+    };
+    if headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some("application/json") {
+        return Err(deny(
+            "this endpoint requires Content-Type: application/json".to_string(),
+        ));
+    }
+    if let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        let host = origin
+            .split("://")
+            .nth(1)
+            .map(|rest| {
+                if let Some(stripped) = rest.strip_prefix('[') {
+                    stripped.split(']').next().unwrap_or_default().to_string()
+                } else {
+                    rest.split(':').next().unwrap_or_default().to_string()
+                }
+            })
+            .unwrap_or_default();
+        if !["127.0.0.1", "::1", "localhost"].contains(&host.as_str()) {
+            return Err(deny(
+                "cross-origin requests are rejected on the loopback-only control plane".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// One PRECHECK evaluation (design §8 step 2, RT-MOD-002). Malformed bodies
 /// are 422 with OKK-CPV-0001; an evaluation outcome is never an HTTP error —
 /// a rejection is a 200 report whose `findings`/`rejection_code` carry the
 /// registry codes. Every evaluation is audited pass or reject.
 async fn admin_model_precheck(
     State(services): State<ModelSurfaceState>,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<PrecheckResponse>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
     let req: PrecheckBody = serde_json::from_slice(&body).map_err(|err| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1098,8 +1146,10 @@ async fn admin_model_precheck(
 /// timestamp is minted here so the audit record and the store cannot drift.
 async fn admin_model_gate_acceptance(
     State(services): State<ModelSurfaceState>,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<GateAcceptanceResponse>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
     let req: GateAcceptanceBody = serde_json::from_slice(&body).map_err(|err| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1134,22 +1184,11 @@ async fn admin_model_gate_acceptance(
         accepted_at_unix_ms: now_unix_ms(),
     };
 
-    services
-        .models
-        .lock()
-        .unwrap()
-        .record_acceptance(&acceptance)
-        .map_err(|err| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ApiError {
-                    code: err.code.get(),
-                    message: err.message.clone(),
-                }),
-            )
-        })?;
-
-    let _ = services.audit.lock().unwrap().record(
+    // Audit-first, fail-closed (PR-058 review): the acceptance id is only
+    // returned once the hash-chained audit entry exists. A failed store
+    // write is corrected by an appended `rejected` entry, so the trail can
+    // never claim an acceptance that was not committed.
+    if let Err(err) = services.audit.lock().unwrap().record(
         "operator",
         "models.accept_gate",
         &req.source_ref,
@@ -1159,7 +1198,44 @@ async fn admin_model_gate_acceptance(
             "operator {} accepted gated terms; acceptance {}",
             req.accepted_by, acceptance.acceptance_id
         )),
-    );
+    ) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: format!(
+                    "audit append failed; acceptance was not recorded: {}",
+                    err.message
+                ),
+            }),
+        ));
+    }
+
+    if let Err(err) = services
+        .models
+        .lock()
+        .unwrap()
+        .record_acceptance(&acceptance)
+    {
+        let _ = services.audit.lock().unwrap().record(
+            "operator",
+            "models.accept_gate",
+            &req.source_ref,
+            "rejected",
+            None,
+            Some(&format!(
+                "store write failed; acceptance {} was not recorded ({})",
+                acceptance.acceptance_id, err.message
+            )),
+        );
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                code: err.code.get(),
+                message: format!("failed to persist acceptance: {}", err.message),
+            }),
+        ));
+    }
 
     Ok(Json(GateAcceptanceResponse {
         acceptance_id: acceptance.acceptance_id,
@@ -1182,6 +1258,7 @@ struct PrecheckBody {
 /// CLI/console flow (PM-01). Credentials are never part of this body or the
 /// audit record (RT-MOD-010, SEC-005).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GateAcceptanceBody {
     source_ref: String,
     accepted_by: String,
@@ -2685,5 +2762,78 @@ mod tests {
         let (status, payload) = post_models(router, "/admin/v1/models/precheck", body).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(payload["passed"], true);
+    }
+
+    /// Posts to a model route with explicit header control (PR-058 review:
+    /// loopback JSON-only guard tests).
+    async fn post_models_with_headers(
+        router: Router,
+        route: &str,
+        headers: &[(&str, &str)],
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = axum::http::Request::post(route);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let response = router
+            .oneshot(
+                builder
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_rejects_non_json_content_type() {
+        let (router, audit, _models) = model_test_router();
+        let (status, _) = post_models_with_headers(
+            router,
+            "/admin/v1/models/gate-acceptance",
+            &[("content-type", "application/x-www-form-urlencoded")],
+            serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // Nothing was accepted or audited.
+        assert!(audit_operations(&audit).is_empty());
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_rejects_cross_origin_requests() {
+        let (router, audit, _models) = model_test_router();
+        let (status, _) = post_models_with_headers(
+            router.clone(),
+            "/admin/v1/models/gate-acceptance",
+            &[
+                ("content-type", "application/json"),
+                ("origin", "https://evil.example"),
+            ],
+            serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(audit_operations(&audit).is_empty());
+
+        // A loopback origin is still accepted.
+        let (status, payload) = post_models_with_headers(
+            router.clone(),
+            "/admin/v1/models/gate-acceptance",
+            &[
+                ("content-type", "application/json"),
+                ("origin", "http://127.0.0.1:7833"),
+            ],
+            serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(payload["acceptance_id"].is_string());
     }
 }

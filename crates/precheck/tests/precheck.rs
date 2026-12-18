@@ -77,6 +77,16 @@ fn the_format_gate_is_case_insensitive_for_gguf() {
 }
 
 #[test]
+fn a_whitespace_only_license_is_rejected() {
+    let mut req = request();
+    req.declared_license = Some("   ".into());
+    assert_eq!(
+        evaluate(&req, None).rejected_codes(),
+        vec!["OKK-MDL-LICENSE-UNDECLARED"]
+    );
+}
+
+#[test]
 fn a_missing_or_empty_license_is_rejected() {
     let mut req = request();
     req.declared_license = None;

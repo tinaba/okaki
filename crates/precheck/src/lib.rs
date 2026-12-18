@@ -136,8 +136,9 @@ pub fn evaluate(request: &PrecheckRequest, acceptance: Option<&GateAcceptance>) 
         ));
     }
 
-    // Gate 3 — declared license metadata.
-    match request.declared_license.as_deref() {
+    // Gate 3 — declared license metadata. Whitespace-only declarations are
+    // treated like an absent license: they carry no license identity.
+    match request.declared_license.as_deref().map(str::trim) {
         None | Some("") => findings.push(PrecheckFinding::new(
             codes::OKK_MDL_LICENSE_UNDECLARED,
             "the model declares no license metadata; okaki does not acquire models of unknown license".to_string(),
