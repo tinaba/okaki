@@ -29,3 +29,12 @@ add_test(NAME kernels2_test COMMAND kernels2_test)
 add_executable(kernels3_test tests/kernels3_test.cpp)
 target_link_libraries(kernels3_test PRIVATE okaki_kernels okaki_test_support)
 add_test(NAME kernels3_test COMMAND kernels3_test)
+
+# PR-040 numerical harness (RT-OP-007 / AC-008): compares the reference
+# kernels against the checked-in reference vectors in tests/numerical/vectors
+# (regenerated only by tests/numerical/gen_reference_vectors.py).
+add_executable(okaki_numerical_runner tests/numerical_runner.cpp)
+target_link_libraries(okaki_numerical_runner PRIVATE okaki_kernels okaki_test_support)
+add_test(NAME numerical_vectors
+         COMMAND okaki_numerical_runner
+                 "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/numerical/vectors")
