@@ -507,6 +507,17 @@ jobs:
         run: python3 scripts/check_runbooks.py
       - name: Schema matrix validator (PR-008, RT-COMP-001/RT-OP-001)
         run: python3 scripts/validate_matrix.py
+
+  # Deliberately outside the changed-area filter: the scan reads every Cargo
+  # manifest and lockfile plus the whole scanned source set, which the codegen
+  # area filter does not cover — a dependency-only PR must not skip it (and
+  # neither should edits to the gate itself). It is a plain checkout plus one
+  # Python file, so it always runs.
+  remote-code-gate:
+    name: Remote-code absence gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: Remote-code absence gate (PR-062, RT-MOD-007)
         run: python3 scripts/check_no_remote_code.py
 

@@ -16,6 +16,12 @@ true as the dependency graph and source tree grow, and fails CI (exit 1) on:
      gate's own exemption list, so a future "just toggle it" path cannot
      land silently.
 
+Dependency declarations are read as TOML (never line regexes), so renamed
+(`package = "..."`) and table-style declarations are resolved and commented-
+out text never flags. This requires Python 3.11+ (`tomllib`); CI uses the
+ubuntu-latest default interpreter, and `--self-test` exercises the scan with
+synthetic fixtures.
+
 Docs (docs/) legitimately discuss the concept normatively and are not
 scanned; this script is exempt by path. Additions to BANNED_DEPS or new
 exemptions are a reviewed decision, not a convenience edit: the banned list
@@ -27,6 +33,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # pragma: no cover — reported, never guessed
+    tomllib = None
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -52,8 +63,11 @@ BANNED_DEPS = {
 SCAN_DIRS = ("crates", "apps", "engine", "proto", "schema", "scripts")
 SCAN_EXTENSIONS = {
     ".rs", ".toml", ".yaml", ".yml", ".json", ".cpp", ".cc", ".c",
-    ".h", ".hpp", ".py", ".proto", ".md",
+    ".h", ".hpp", ".py", ".proto", ".md", ".sh", ".cmake",
 }
+# CMake build sources are named CMakeLists.txt; match by filename rather
+# than by extension so every .txt file is not swept in.
+SCAN_FILENAMES = {"CMakeLists.txt"}
 SELF_EXEMPT = {Path("scripts/check_no_remote_code.py")}
 # Same convention as the runbook gate: a file may declare an exemption with
 # this marker for legitimate normative mentions (e.g. schema rationale text).
@@ -72,31 +86,106 @@ def tracked_files() -> list[Path]:
     return [ROOT / line for line in out.stdout.splitlines() if line]
 
 
+def _iter_dep_tables(manifest: dict):
+    """Yield (section name, table) for every dependency table in a manifest.
+
+    Covers regular, dev, and build dependencies, their target-specific
+    variants, and the workspace table — the forms Cargo allows declarations
+    in. Commented-out text is invisible to the TOML parser, so it never
+    flags (a line-regex scanner did).
+    """
+    sections = ("dependencies", "dev-dependencies", "build-dependencies")
+    for section in sections:
+        deps = manifest.get(section)
+        if isinstance(deps, dict):
+            yield section, deps
+    targets = manifest.get("target")
+    if isinstance(targets, dict):
+        for target_name, target in targets.items():
+            if not isinstance(target, dict):
+                continue
+            for section in sections:
+                deps = target.get(section)
+                if isinstance(deps, dict):
+                    yield f"target.{target_name}.{section}", deps
+    workspace = manifest.get("workspace")
+    if isinstance(workspace, dict):
+        deps = workspace.get("dependencies")
+        if isinstance(deps, dict):
+            yield "workspace.dependencies", deps
+
+
+def _declared_package(dep_key: str, dep_value) -> str:
+    """Resolve the package a dependency entry actually pulls in.
+
+    Handles the version-string form (`serde = "1"`), the renamed table form
+    (`x = { package = "pyo3" }`), and the plain table form (the key is the
+    package name).
+    """
+    if isinstance(dep_value, dict):
+        package = dep_value.get("package")
+        if isinstance(package, str):
+            return package
+    return dep_key
+
+
+def banned_in_manifest(manifest: dict) -> list[tuple[str, str, str]]:
+    """(section, declared key, resolved package) for every banned dep."""
+    found = []
+    for section, deps in _iter_dep_tables(manifest):
+        for dep_key, dep_value in deps.items():
+            package = _declared_package(dep_key, dep_value)
+            if package in BANNED_DEPS:
+                found.append((section, dep_key, package))
+    return found
+
+
+def banned_in_lock(lock: dict) -> list[str]:
+    """Banned package names resolved in Cargo.lock.
+
+    Cargo records lockfile package names as values of the `name` key inside
+    `[[package]]` tables, so a transitive inclusion is only visible by
+    reading the parsed structure (a line-regex scanner missed it).
+    """
+    packages = lock.get("package")
+    if not isinstance(packages, list):
+        return []
+    names = {
+        pkg.get("name")
+        for pkg in packages
+        if isinstance(pkg, dict) and isinstance(pkg.get("name"), str)
+    }
+    return sorted(names & BANNED_DEPS)
+
+
 def check_banned_deps(files: list[Path]) -> list[str]:
     problems: list[str] = []
     for path in files:
         if path.name not in ("Cargo.toml", "Cargo.lock"):
             continue
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            # Unreadable or malformed manifests are cargo's/deny's failure,
+            # not this gate's; malformed TOML fails every build regardless.
             continue
-        for i, line in enumerate(text.splitlines(), 1):
-            stripped = line.strip().lower()
-            for name in BANNED_DEPS:
-                # Match `name = ...` / `name.workspace` / lock `name = "..."`
-                # / lock `[[package]] name = "name"` without hitting longer
-                # identifiers (e.g. `tokenizers` must not match `token`).
-                pattern = re.compile(
-                    rf"(?:^|[^a-z0-9_-]){re.escape(name)}\s*=", re.IGNORECASE
+        rel = path.relative_to(ROOT).as_posix()
+        if path.name == "Cargo.lock":
+            for name in banned_in_lock(data):
+                problems.append(
+                    f"{rel}: banned dependency '{name}' resolved in the "
+                    "lockfile (transitive inclusion counts) — design §7 "
+                    "approves no dynamic-runtime library; a violation needs "
+                    "a recorded owner decision, not an edit here"
                 )
-                if pattern.search(stripped) or pattern.search(line):
-                    rel = path.relative_to(ROOT).as_posix()
-                    problems.append(
-                        f"{rel}:{i}: banned dependency '{name}' — design §7 "
-                        "approves no dynamic-runtime library; a violation "
-                        "needs a recorded owner decision, not an edit here"
-                    )
+            continue
+        for section, dep_key, package in banned_in_manifest(data):
+            alias = f" (declared as '{dep_key}')" if dep_key != package else ""
+            problems.append(
+                f"{rel} [{section}]: banned dependency '{package}'{alias} — "
+                "design §7 approves no dynamic-runtime library; a violation "
+                "needs a recorded owner decision, not an edit here"
+            )
     return problems
 
 
@@ -106,11 +195,11 @@ def check_trust_remote_code(files: list[Path]) -> list[str]:
         rel = path.relative_to(ROOT)
         if rel in SELF_EXEMPT:
             continue
-        in_scan_dir = (
-            rel.parts[0] in SCAN_DIRS
-            or (len(rel.parts) == 1 and path.suffix in SCAN_EXTENSIONS)
+        scanned = path.suffix in SCAN_EXTENSIONS or path.name in SCAN_FILENAMES
+        in_scan_dir = rel.parts[0] in SCAN_DIRS or (
+            len(rel.parts) == 1 and scanned
         )
-        if not in_scan_dir or path.suffix not in SCAN_EXTENSIONS:
+        if not in_scan_dir or not scanned:
             continue
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -129,7 +218,86 @@ def check_trust_remote_code(files: list[Path]) -> list[str]:
     return problems
 
 
-def main() -> int:
+def self_test() -> int:
+    """Synthetic fixtures for the dependency scan (run: --self-test).
+
+    Covers the review-found gaps: lockfile package names as values, renamed
+    (aliased) dependencies, table-style declarations, target-specific and
+    workspace tables, and commented-out declarations that must NOT flag.
+    """
+    failures: list[str] = []
+
+    def expect(condition: bool, label: str) -> None:
+        if not condition:
+            failures.append(label)
+
+    manifest = tomllib.loads(
+        """
+        [dependencies]
+        serde = "1"
+        tokio = { package = "pyo3", version = "0.28" }
+
+        [target.'cfg(unix)'.dependencies]
+        rhai = "1"
+
+        [dev-dependencies]
+        helper = { version = "1", default-features = false }
+
+        [workspace.dependencies]
+        mlua = "0.10"
+        """
+    )
+    found = {(section, key, pkg) for section, key, pkg in banned_in_manifest(manifest)}
+    expect(("dependencies", "tokio", "pyo3") in found, "renamed alias not caught")
+    expect(any(pkg == "rhai" for _, _, pkg in found), "target-specific not caught")
+    expect(
+        ("workspace.dependencies", "mlua", "mlua") in found,
+        "workspace table not caught",
+    )
+    expect(
+        not any(pkg in {"serde", "helper"} for _, _, pkg in found),
+        "innocent dependency flagged",
+    )
+
+    lock = tomllib.loads(
+        """
+        version = 3
+
+        [[package]]
+        name = "serde"
+
+        [[package]]
+        name = "pyo3"
+        """
+    )
+    expect(banned_in_lock(lock) == ["pyo3"], "lockfile transitive package missed")
+
+    commented = tomllib.loads('# pyo3 = "0.28"\nserde = "1"\n')
+    expect(banned_in_manifest(commented) == [], "commented declaration flagged")
+
+    if failures:
+        print("dependency-scan self-test FAILED:", file=sys.stderr)
+        for failure in failures:
+            print(f"  {failure}", file=sys.stderr)
+        return 1
+    print("ok: dependency-scan self-test passed")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if "--self-test" in argv:
+        if tomllib is None:
+            print("self-test requires Python 3.11+ (tomllib)", file=sys.stderr)
+            return 2
+        return self_test()
+    if tomllib is None:
+        print(
+            "remote-code absence gate requires Python 3.11+ (tomllib); "
+            "CI uses the ubuntu-latest default interpreter",
+            file=sys.stderr,
+        )
+        return 2
     files = tracked_files()
     problems = check_banned_deps(files) + check_trust_remote_code(files)
     if problems:
