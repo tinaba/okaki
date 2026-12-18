@@ -526,7 +526,7 @@ const char* StatusName(KernelStatus status) {
   return "unknown";
 }
 
-std::string CheckFull(const Case& c, KernelStatus status, std::vector<double> actual) {
+std::string CheckFull(const Case& c, KernelStatus status, const std::vector<double>& actual) {
   if (status != KernelStatus::kOk) {
     return std::string("kernel returned ") + StatusName(status);
   }
