@@ -585,10 +585,36 @@ fn bounded_plan_id_text(plan_id: &str) -> String {
 /// parsed manually like dry-run, so malformed input keeps the registry-coded
 /// `OKK-ADM-0002`.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ApplyRequestBody {
     plan_id: String,
     plan_digest: String,
     request: DryRunRequest,
+}
+
+/// Maximum accepted size of an admission apply body. Bounds the attacker-
+/// controlled buffer before any deserialization runs (CodeQL
+/// `rust/unsafe-deserialization` guidance): the largest legal body is a few
+/// hundred bytes, so 64 KiB is generous headroom that still caps allocation.
+const MAX_ADM_APPLY_BODY_BYTES: usize = 64 * 1024;
+
+/// Strict, schema-validated deserialization of an untrusted apply body.
+///
+/// Applies the hardening the CodeQL `rust/unsafe-deserialization` guidance
+/// recommends for loopback-facing JSON:
+/// - the raw buffer is size-bounded before deserialization (`MAX_ADM_APPLY_BODY_BYTES`),
+/// - the payload parses into a concrete schema (`ApplyRequestBody`) with
+///   `deny_unknown_fields` on every nested request type — no polymorphic or
+///   trait-object gadgets anywhere in the shape,
+/// - `DryRunRequest::validate` range-checks every numeric field, and
+///   malformed input fails closed with `OKK-ADM-0002` before any side effect.
+fn parse_apply_body(bytes: &[u8]) -> Result<ApplyRequestBody, String> {
+    if bytes.len() > MAX_ADM_APPLY_BODY_BYTES {
+        return Err(format!(
+            "request body exceeds {MAX_ADM_APPLY_BODY_BYTES} bytes"
+        ));
+    }
+    serde_json::from_slice(bytes).map_err(|err| err.to_string())
 }
 
 /// Successful apply response: the applied gate record plus the re-evaluated
@@ -617,7 +643,7 @@ async fn admin_admission_apply(
     let rejected = |code: &'static str, status: StatusCode, message: String| {
         (status, Json(ApiError { code, message }))
     };
-    let parsed: ApplyRequestBody = serde_json::from_slice(&body).map_err(|err| {
+    let parsed: ApplyRequestBody = parse_apply_body(&body).map_err(|err| {
         rejected(
             codes::OKK_ADM_0002,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1128,6 +1154,32 @@ mod tests {
             bounded_digest_text("not a digest at all"),
             "<digest withheld: non-hex or oversized>"
         );
+    }
+
+    #[test]
+    fn parse_apply_body_bounds_and_validates() {
+        // Oversized bodies are rejected before deserialization.
+        let huge = vec![b'x'; MAX_ADM_APPLY_BODY_BYTES + 1];
+        assert!(parse_apply_body(&huge).is_err());
+        // A well-formed apply body parses.
+        let good = serde_json::json!({
+            "plan_id": "11111111-1111-4111-8111-111111111111",
+            "plan_digest": "a".repeat(64),
+            "request": dry_run_body(),
+        });
+        assert!(parse_apply_body(good.to_string().as_bytes()).is_ok());
+        // Unknown top-level fields fail closed (deny_unknown_fields).
+        let mut extra = good.as_object().unwrap().clone();
+        extra.insert("bogus".into(), serde_json::json!(1));
+        let extra_bytes = serde_json::to_vec(&extra).unwrap();
+        assert!(parse_apply_body(&extra_bytes).is_err());
+        // Unknown nested fields also fail closed.
+        let mut nested = good.as_object().unwrap().clone();
+        let mut req = nested["request"].as_object().unwrap().clone();
+        req.insert("bogus".into(), serde_json::json!(1));
+        nested.insert("request".into(), serde_json::Value::Object(req));
+        let nested_bytes = serde_json::to_vec(&nested).unwrap();
+        assert!(parse_apply_body(&nested_bytes).is_err());
     }
 
     #[test]
