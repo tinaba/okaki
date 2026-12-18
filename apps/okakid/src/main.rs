@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::Response,
-    routing::{get, Router},
+    routing::{delete, get, Router},
     Json,
 };
 use errors::{codes, ErrorCode, OkakiError};
@@ -14,6 +14,7 @@ use okaki_admission_planner::{
 };
 use okaki_config::{load_default, validate_bind, RootConfig};
 use okaki_proto::engine::v1::EngineState;
+use okaki_staging::{StagingArea, StagingEntry, StagingError};
 use okaki_supervisor::{
     now_unix_ms, AuditSink, EngineStatus, Supervisor, SupervisorConfig, SupervisorPhase,
 };
@@ -62,6 +63,15 @@ struct AppState {
 #[derive(Clone)]
 struct AdmissionState {
     store: Arc<Mutex<PlanHistoryStore>>,
+    audit: Arc<Mutex<AuditStore>>,
+}
+
+/// Staging-maintenance state (PR-059, RT-MOD-009): the content-addressed
+/// staging area plus the audit store, so discovery and removal are the only
+/// operations the surface offers and removal is always auditable.
+#[derive(Clone)]
+struct StagingState {
+    area: Arc<Mutex<StagingArea>>,
     audit: Arc<Mutex<AuditStore>>,
 }
 
@@ -900,9 +910,124 @@ fn admission_router(services: AdmissionState) -> Router {
         .with_state(services)
 }
 
-fn app_router(state: AppState, plan_history: Arc<Mutex<PlanHistoryStore>>) -> Router {
+/// Maps a staging-crate error onto its registry HTTP mapping (RT-MOD-003,
+/// RT-MOD-009): id-shape failures 422, absent entries 404, corrupt
+/// state 409, I/O failure 500 — all carrying the registry code.
+fn staging_http_error(err: StagingError) -> (StatusCode, Json<ApiError>) {
+    let status = match &err {
+        StagingError::IdInvalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        StagingError::Absent(_) => StatusCode::NOT_FOUND,
+        StagingError::Corrupt { .. } => StatusCode::CONFLICT,
+        StagingError::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(ApiError {
+            code: err.code().0,
+            message: err.to_string(),
+        }),
+    )
+}
+
+/// GET /admin/v1/staging — discover partial downloads and their age status
+/// (RT-MOD-009). Corrupt entries are reported with `corrupt: true` rather
+/// than hidden, so an operator always sees what is on disk.
+async fn admin_staging_list(
+    State(services): State<StagingState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let entries: Vec<StagingEntry> = services
+        .area
+        .lock()
+        .unwrap()
+        .list(now_unix_ms())
+        .map_err(staging_http_error)?;
+    Ok(Json(serde_json::json!({ "entries": entries })))
+}
+
+#[derive(Deserialize)]
+struct StagingRemoveBody {
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// DELETE /admin/v1/staging/{id} — remove a partial download or corrupt
+/// entry (RT-MOD-009, design §5.2). Destructive, so it requires an explicit
+/// confirm, and every outcome — rejection included — is audit-logged.
+async fn admin_staging_remove(
+    State(services): State<StagingState>,
+    Path(id): Path<String>,
+    body: Option<Json<StagingRemoveBody>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    // Confirmation first, so a malformed request never touches disk.
+    if !body.is_some_and(|b| b.confirm) {
+        let _ = services.audit.lock().unwrap().record(
+            "operator",
+            "admin.staging.remove",
+            &id,
+            "rejected",
+            None,
+            Some("confirm=true required (OKK-ADM-0001)"),
+        );
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                code: codes::OKK_ADM_0001,
+                message: "staging removal requires confirm=true in the JSON body".to_string(),
+            }),
+        ));
+    }
+    match services.area.lock().unwrap().remove(&id) {
+        Ok(bytes_reclaimed) => {
+            let _ = services.audit.lock().unwrap().record(
+                "operator",
+                "admin.staging.remove",
+                &id,
+                "ok",
+                None,
+                Some(&bytes_reclaimed.to_string()),
+            );
+            Ok(Json(serde_json::json!({
+                "status": "removed",
+                "id": id,
+                "bytes_reclaimed": bytes_reclaimed,
+            })))
+        }
+        Err(err) => {
+            let _ = services.audit.lock().unwrap().record(
+                "operator",
+                "admin.staging.remove",
+                &id,
+                "rejected",
+                None,
+                Some(&err.to_string()),
+            );
+            Err(staging_http_error(err))
+        }
+    }
+}
+
+/// Staging-maintenance routes carry the staging area and the audit store
+/// only — no supervisor, registry, or engine handle (RT-MOD-009). Removal is
+/// the sole mutation and follows the confirmation convention of
+/// `admin_engine_reset` (RT-ADMGT-003).
+fn staging_router(services: StagingState) -> Router {
+    Router::new()
+        .route("/", get(admin_staging_list))
+        .route("/{id}", delete(admin_staging_remove))
+        .with_state(services)
+}
+
+fn app_router(
+    state: AppState,
+    plan_history: Arc<Mutex<PlanHistoryStore>>,
+    staging_area: Arc<Mutex<StagingArea>>,
+) -> Router {
     let admission = AdmissionState {
         store: plan_history,
+        audit: state.audit.clone(),
+    };
+    let staging = StagingState {
+        area: staging_area,
         audit: state.audit.clone(),
     };
     Router::new()
@@ -914,6 +1039,7 @@ fn app_router(state: AppState, plan_history: Arc<Mutex<PlanHistoryStore>>) -> Ro
         .route("/admin/v1/engine/reset", post(admin_engine_reset))
         .with_state(state)
         .nest("/admin/v1/admission", admission_router(admission))
+        .nest("/admin/v1/staging", staging_router(staging))
         .layer(middleware::from_fn(correlation_id_middleware))
 }
 
@@ -1079,6 +1205,18 @@ async fn run() -> Result<(), OkakiError> {
         supervisor: supervisor.clone(),
     };
 
+    // Content-addressed staging area (design §8 step 3): opened before the
+    // listener so a control plane that cannot maintain its staging area
+    // fails closed rather than accepting downloads it cannot track.
+    let staging_area = Arc::new(Mutex::new(
+        StagingArea::open(default_state_dir().join("staging")).map_err(|e| {
+            OkakiError::new(
+                ErrorCode(codes::OKK_CPV_0001),
+                format!("failed to open staging area: {e}"),
+            )
+        })?,
+    ));
+
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         OkakiError::new(
             ErrorCode(codes::OKK_SEC_0101),
@@ -1094,7 +1232,7 @@ async fn run() -> Result<(), OkakiError> {
 
     axum::serve(
         listener,
-        app_router(state, plan_history).into_make_service(),
+        app_router(state, plan_history, staging_area).into_make_service(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await
@@ -1343,6 +1481,179 @@ mod tests {
             "/admin/v1/admission",
             admission_router(AdmissionState { store, audit }),
         )
+    }
+
+    /// Staging router nested at its production prefix over a throwaway
+    /// staging root, for full-URI tests (PR-059).
+    fn staging_test_router() -> (Router, okaki_staging::StagingArea, PathBuf) {
+        let root = std::env::temp_dir().join(format!("okakid-staging-test-{}", Uuid::new_v4()));
+        let area = okaki_staging::StagingArea::open(root.clone()).expect("open staging area");
+        let audit = Arc::new(Mutex::new(
+            AuditStore::open(&PathBuf::from(":memory:")).expect("in-memory audit store"),
+        ));
+        let router = Router::new().nest(
+            "/admin/v1/staging",
+            staging_router(StagingState {
+                area: Arc::new(Mutex::new(area.clone())),
+                audit,
+            }),
+        );
+        (router, area, root)
+    }
+
+    async fn delete_json(
+        router: Router,
+        uri: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = axum::http::Request::delete(uri);
+        if let Some(body) = body {
+            builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
+            let response = router
+                .oneshot(
+                    builder
+                        .body(axum::body::Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            return finish_json(response).await;
+        }
+        let response = router
+            .oneshot(builder.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        finish_json(response).await
+    }
+
+    async fn finish_json(
+        response: axum::http::Response<axum::body::Body>,
+    ) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        (status, payload)
+    }
+
+    /// A deterministic 64-character lowercase-hex identifier.
+    fn fake_digest(seed: u8) -> String {
+        std::iter::repeat_n(format!("{seed:02x}"), 32).collect()
+    }
+
+    #[tokio::test]
+    async fn staging_list_starts_empty() {
+        let (router, _area, root) = staging_test_router();
+        let (status, payload) = get_json(router, "/admin/v1/staging").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(payload["entries"], serde_json::json!([]));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn staging_list_discovers_staged_entry() {
+        let (router, area, root) = staging_test_router();
+        let id = fake_digest(0xab);
+        let mut download = area.begin(&id, 8).expect("begin");
+        download
+            .record_verified_chunk(0, b"staged!!")
+            .expect("record chunk");
+
+        let (status, payload) = get_json(router, "/admin/v1/staging").await;
+        assert_eq!(status, StatusCode::OK);
+        let entries = payload["entries"].as_array().expect("entries array");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["id"], id);
+        assert_eq!(entries[0]["state"], "resumable");
+        assert_eq!(entries[0]["verified_bytes"], 8);
+        assert_eq!(entries[0]["expected_total_bytes"], 8);
+        assert_eq!(entries[0]["stale"], false);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn staging_remove_requires_confirm() {
+        let (router, area, root) = staging_test_router();
+        let id = fake_digest(0x11);
+        area.begin(&id, 4).expect("begin");
+        // No body at all, and a body without confirm, are both rejections.
+        let (status, payload) =
+            delete_json(router.clone(), &format!("/admin/v1/staging/{id}"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(payload["code"], "OKK-ADM-0001");
+        let (status, _) = delete_json(
+            router.clone(),
+            &format!("/admin/v1/staging/{id}"),
+            Some(serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // The rejection never touched disk.
+        assert!(root.join(&id[..2]).join(&id).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn staging_remove_reclaims_bytes() {
+        let (router, area, root) = staging_test_router();
+        let id = fake_digest(0x22);
+        let mut download = area.begin(&id, 6).expect("begin");
+        download
+            .record_verified_chunk(0, b"hello!")
+            .expect("record");
+
+        let (status, payload) = delete_json(
+            router,
+            &format!("/admin/v1/staging/{id}"),
+            Some(serde_json::json!({ "confirm": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(payload["status"], "removed");
+        assert_eq!(payload["bytes_reclaimed"], 6);
+        assert!(!root.join(&id[..2]).join(&id).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn staging_remove_absent_is_404() {
+        let (router, _area, root) = staging_test_router();
+        let (status, payload) = delete_json(
+            router,
+            &format!("/admin/v1/staging/{}", fake_digest(0x33)),
+            Some(serde_json::json!({ "confirm": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(payload["code"], "OKK-MDL-STAGING-ABSENT");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn staging_remove_malformed_id_is_422_and_never_touches_disk() {
+        let (router, _area, root) = staging_test_router();
+        // A traversal attempt is an id-shape failure, not a filesystem op
+        // (design §9, SEC-007).
+        let (status, payload) = delete_json(
+            router.clone(),
+            "/admin/v1/staging/..%2f..%2fsecrets",
+            Some(serde_json::json!({ "confirm": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["code"], "OKK-MDL-STAGING-ID-INVALID");
+        let (status, payload) = delete_json(
+            router,
+            &format!("/admin/v1/staging/{}", fake_digest(0x44)),
+            None,
+        )
+        .await;
+        // Confirm gate still precedes id validation, so the response is the
+        // confirmation rejection.
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(payload["code"], "OKK-ADM-0001");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     async fn get_json(router: Router, uri: &str) -> (StatusCode, serde_json::Value) {

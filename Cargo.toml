@@ -13,6 +13,7 @@ members = [
     "crates/paths",
     "crates/plan-digest",
     "crates/proto",
+    "crates/staging",
     "crates/supervisor",
 ]
 

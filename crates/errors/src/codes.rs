@@ -33,6 +33,9 @@ pub const OKK_TKN_MERGE_DEPENDENT: &str = "OKK-TKN-MERGE-DEPENDENT";
 pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
+pub const OKK_MDL_STAGING_ID_INVALID: &str = "OKK-MDL-STAGING-ID-INVALID";
+pub const OKK_MDL_STAGING_ABSENT: &str = "OKK-MDL-STAGING-ABSENT";
+pub const OKK_MDL_STAGING_CORRUPT: &str = "OKK-MDL-STAGING-CORRUPT";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -64,6 +67,9 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_UNSUPPORTED,
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
+    OKK_MDL_STAGING_ID_INVALID,
+    OKK_MDL_STAGING_ABSENT,
+    OKK_MDL_STAGING_CORRUPT,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -347,5 +353,35 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0022",
         http: 422,
         runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-STAGING-ID-INVALID",
+        severity: "error",
+        component: "MDL",
+        explanation: "The staging identifier is not a content digest (exactly 64 lowercase hex characters), so it cannot safely name a path in the content-addressed staging tree.",
+        remediation: "Address staging entries by the content digest the acquisition recorded; never pass model names, user input, or hand-edited identifiers to the staging maintenance endpoints.",
+        kb: "OKK-KB-0037",
+        http: 422,
+        runbook: "docs/runbooks/model-staging-cleanup.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-STAGING-ABSENT",
+        severity: "error",
+        component: "MDL",
+        explanation: "No staged download exists under the given content digest; the entry was never started, already verified and committed, or already removed.",
+        remediation: "List the staging entries to find the current digests; a digest that is absent needs no maintenance.",
+        kb: "OKK-KB-0038",
+        http: 404,
+        runbook: "docs/runbooks/model-staging-cleanup.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-STAGING-CORRUPT",
+        severity: "error",
+        component: "MDL",
+        explanation: "A staging entry's resume record or data file cannot be trusted: chunks are not contiguous, the record names a different digest, or the staged bytes do not re-hash to the recorded digests.",
+        remediation: "Remove the entry through the audited staging maintenance endpoint and restart the acquisition; a corrupt staged entry is never repaired in place and never resumed onto.",
+        kb: "OKK-KB-0039",
+        http: 409,
+        runbook: "docs/runbooks/model-staging-cleanup.md",
     },
 ];

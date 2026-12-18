@@ -626,6 +626,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-staging"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "okaki-supervisor"
 version = "0.0.0"
 dependencies = [
@@ -656,6 +668,7 @@ dependencies = [
  "okaki-admission-planner",
  "okaki-config",
  "okaki-proto",
+ "okaki-staging",
  "okaki-supervisor",
  "rusqlite",
  "serde",
