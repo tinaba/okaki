@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "okaki/backend/gemm_cache.h"
 #include "okaki/backend/seam.h"
 
 namespace okaki::testing {
@@ -17,6 +18,7 @@ namespace okaki::testing {
 using backend::IEvent;
 using backend::IBackend;
 using backend::IDeviceBuffer;
+using backend::IGemm;
 using backend::IPinnedBuffer;
 using backend::IStream;
 using backend::SeamError;
@@ -35,6 +37,9 @@ struct MockBackendStats {
   std::size_t live_device_buffers = 0;
   std::size_t live_pinned_buffers = 0;
   std::size_t synchronize_calls = 0;
+  std::size_t gemm_calls = 0;
+  std::size_t gemm_cache_hits = 0;
+  std::size_t gemm_cache_misses = 0;
 };
 
 class MockBackend final : public IBackend {
@@ -56,11 +61,16 @@ class MockBackend final : public IBackend {
   SeamError create_event(std::unique_ptr<IEvent>& out) noexcept override;
   SeamError synchronize() noexcept override;
 
+  /// CPU reference GEMM exercising the RT-BE-009/010 algorithm-cache path
+  /// end to end on GPU-less hosts (fp32 column-major, batch 1 only).
+  SeamError create_gemm(std::unique_ptr<IGemm>& out) noexcept override;
+
   const MockBackendStats& stats() const noexcept { return stats_; }
 
  private:
   MockBackendConfig config_;
   MockBackendStats stats_;
+  backend::GemmAlgorithmCache gemm_cache_ = backend::GemmAlgorithmCache(8);
   bool initialized_ = false;
 };
 
