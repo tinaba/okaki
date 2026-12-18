@@ -39,6 +39,12 @@ struct ServiceStatus {
     engine_state: String,
     worker: String,
     certification: String,
+    // Selected implementation route per operation class (diag-routes,
+    // RT-OP-006), cached from engine snapshots; never per-token data.
+    routes: Vec<String>,
+    // Snapshot time (unix ms) the cached engine view came from (design §4.4:
+    // cached answers carry an explicit staleness timestamp). 0 = no snapshot.
+    engine_snapshot_unix_ms: u64,
 }
 
 #[derive(Clone)]
@@ -191,6 +197,10 @@ struct HealthResponse {
     engine_state: String,
     worker: String,
     certification: String,
+    routes: Vec<String>,
+    // Unix ms of the cached engine snapshot these values came from; 0 when no
+    // engine snapshot exists. Cached (stale) views must stay timestamped.
+    engine_snapshot_unix_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -284,6 +294,8 @@ async fn healthz(State(state): State<AppState>) -> Json<HealthResponse> {
         engine_state: status.engine_state,
         worker: status.worker,
         certification: status.certification,
+        routes: status.routes,
+        engine_snapshot_unix_ms: status.engine_snapshot_unix_ms,
     })
 }
 
@@ -997,6 +1009,8 @@ async fn run() -> Result<(), OkakiError> {
         engine_state: "not_ready".to_string(),
         worker: "none".to_string(),
         certification: "experimental".to_string(),
+        routes: Vec::new(),
+        engine_snapshot_unix_ms: 0,
     }));
 
     // Engine supervisor (PR-016..022). Startup reaps an orphan engine from a
@@ -1044,6 +1058,15 @@ async fn run() -> Result<(), OkakiError> {
                     (SupervisorPhase::Running, Some(pid)) => format!("engine:{pid}"),
                     _ => "none".to_string(),
                 };
+                s.routes = st
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.active_routes.clone())
+                    .unwrap_or_default();
+                s.engine_snapshot_unix_ms = st
+                    .snapshot
+                    .as_ref()
+                    .map_or(0, |snapshot| snapshot.snapshot_unix_ms);
             }
             tokio::time::sleep(Duration::from_millis(1000)).await;
         }
@@ -1118,6 +1141,24 @@ mod tests {
     use okaki_proto::engine::v1::EngineState;
     use okaki_supervisor::{CachedSnapshot, SupervisorPhase};
 
+    #[test]
+    fn health_response_exposes_snapshot_timestamp() {
+        // Cached (possibly stale) engine views must stay timestamped so
+        // operators can age the routes/engine_state they are served.
+        let json = serde_json::to_value(HealthResponse {
+            status: "ok",
+            ready: false,
+            engine_state: "not_ready".to_string(),
+            worker: "none".to_string(),
+            certification: "experimental".to_string(),
+            routes: vec!["gemm=cuda".to_string()],
+            engine_snapshot_unix_ms: 1_700_000_000_000,
+        })
+        .expect("serialize");
+        assert_eq!(json["engine_snapshot_unix_ms"], 1_700_000_000_000u64);
+        assert_eq!(json["routes"][0], "gemm=cuda");
+    }
+
     fn status(phase: SupervisorPhase, health_state: i32) -> EngineStatus {
         EngineStatus {
             phase,
@@ -1130,6 +1171,7 @@ mod tests {
             snapshot: Some(CachedSnapshot {
                 health_state,
                 compat_decision: "allow".into(),
+                active_routes: Vec::new(),
                 snapshot_unix_ms: 0,
                 last_heartbeat_unix_ms: 0,
                 fetched_unix_ms: 0,

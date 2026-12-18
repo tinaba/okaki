@@ -11,8 +11,11 @@
 #include <grpcpp/grpcpp.h>
 
 #include "okaki/engine_state.h"
+#include "okaki/diag_routes.h"
+#include "okaki/generation.h"
 #include "okaki/gpu/nvml_probe.h"
 #include "okaki/engine/v1/diagnostics.grpc.pb.h"
+#include "okaki/engine/v1/inference.grpc.pb.h"
 #include "okaki/engine/v1/lifecycle.grpc.pb.h"
 
 namespace okaki::engine {
@@ -22,13 +25,15 @@ inline constexpr const char* kInstanceTokenHeader = "x-okaki-instance-token";
 
 class LifecycleServiceImpl final : public v1::Lifecycle::Service {
   public:
-    LifecycleServiceImpl(EngineRuntimeState* state, std::string instance_token);
+    LifecycleServiceImpl(EngineRuntimeState* state, GenerationSlot* slot,
+                         std::string instance_token);
 
     grpc::Status Handshake(grpc::ServerContext* context,
                            const v1::HandshakeRequest* request,
                            v1::HandshakeResponse* reply) override;
-    // Load/Unload land with M5; until then they fail closed so no caller can
-    // mistake the M2 binary for a serving engine.
+    // Load binds the admitted plan to the single generation slot (PR-041).
+    // Weight provisioning lands with a later M5 PR; the binding itself is
+    // the fail-closed gate every generation path checks.
     grpc::Status Load(grpc::ServerContext* context, const v1::LoadRequest* request,
                       v1::LoadResponse* reply) override;
     grpc::Status Unload(grpc::ServerContext* context,
@@ -37,12 +42,18 @@ class LifecycleServiceImpl final : public v1::Lifecycle::Service {
 
   private:
     EngineRuntimeState* state_;
+    GenerationSlot* slot_;
     std::string instance_token_;
 };
 
 class DiagnosticsServiceImpl final : public v1::Diagnostics::Service {
   public:
-    DiagnosticsServiceImpl(EngineRuntimeState* state, std::string instance_token);
+    // `routes` reports the selected implementation route per operation class
+    // (diag-routes, RT-OP-006); null reports no routes at all, which is the
+    // fail-closed default — Health then carries an empty route list.
+    DiagnosticsServiceImpl(EngineRuntimeState* state,
+                           const core::RouteReporter* routes,
+                           std::string instance_token);
 
     grpc::Status Health(grpc::ServerContext* context, const v1::HealthRequest* request,
                         v1::EngineHealth* reply) override;
@@ -54,6 +65,28 @@ class DiagnosticsServiceImpl final : public v1::Diagnostics::Service {
     void fill_health(v1::EngineHealth* health);
 
     EngineRuntimeState* state_;
+    const core::RouteReporter* routes_;
+    std::string instance_token_;
+};
+
+// Inference.GenerateStream (PR-041, design Appendix A): single-slot greedy
+// generation streamed as one delta per token. Every failure maps to exactly
+// one stable gRPC status so a worker failure can never surface as a partial
+// success (RT-COMP-007).
+class InferenceServiceImpl final : public v1::Inference::Service {
+  public:
+    InferenceServiceImpl(GenerationSlot* slot, LogitsProvider* provider,
+                         std::string instance_token);
+
+    grpc::Status GenerateStream(grpc::ServerContext* context,
+                                const v1::GenerateRequest* request,
+                                grpc::ServerWriter<v1::GenerateDelta>* writer) override;
+
+  private:
+    GenerationSlot* slot_;
+    // Null until model provisioning binds weights to the slot; a null
+    // provider fails generation closed with kNoExecutor semantics.
+    LogitsProvider* provider_;
     std::string instance_token_;
 };
 

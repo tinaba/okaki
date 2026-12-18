@@ -1,6 +1,8 @@
 #include "okaki/engine_server.h"
 
 #include <chrono>
+#include <cstdint>
+#include <utility>
 
 #include "okaki/handshake_policy.h"
 #include "okaki/version.h"
@@ -49,9 +51,9 @@ v1::EngineState map_state(RuntimeState state) {
 
 }  // namespace
 
-LifecycleServiceImpl::LifecycleServiceImpl(EngineRuntimeState* state,
+LifecycleServiceImpl::LifecycleServiceImpl(EngineRuntimeState* state, GenerationSlot* slot,
                                            std::string instance_token)
-    : state_(state), instance_token_(std::move(instance_token)) {}
+    : state_(state), slot_(slot), instance_token_(std::move(instance_token)) {}
 
 grpc::Status LifecycleServiceImpl::Handshake(grpc::ServerContext* context,
                                              const v1::HandshakeRequest* request,
@@ -77,7 +79,6 @@ grpc::Status LifecycleServiceImpl::Handshake(grpc::ServerContext* context,
 grpc::Status LifecycleServiceImpl::Load(grpc::ServerContext* context,
                                         const v1::LoadRequest* request,
                                         v1::LoadResponse* reply) {
-    (void)request;
     (void)reply;
     grpc::Status auth = check_instance_token(context, instance_token_);
     if (!auth.ok()) {
@@ -87,32 +88,155 @@ grpc::Status LifecycleServiceImpl::Load(grpc::ServerContext* context,
         return grpc::Status(grpc::FAILED_PRECONDITION,
                             "engine is not READY; see compat_decision (OKK-CPV-0001)");
     }
-    // Model execution lands with M5; rejecting explicitly is safer than a
-    // silent stub that could be mistaken for a successful load.
-    return grpc::Status(grpc::UNIMPLEMENTED,
-                        "model Load is implemented with M5 (PR-034..PR-043)");
+    if (request->plan_id().empty()) {
+        return grpc::Status(grpc::INVALID_ARGUMENT, "Load requires a non-empty plan_id");
+    }
+    // Binding the admitted plan is the fail-closed gate: until weights are
+    // provisioned (later M5 PR) every generation path checks this binding and
+    // fails closed, so binding alone can never produce silent empty output.
+    if (!slot_->bind(request->plan_id(), request->plan_digest())) {
+        return grpc::Status(
+            grpc::FAILED_PRECONDITION,
+            "plan already bound or digest is not a canonical 64-char lowercase-hex plan digest");
+    }
+    // The engine does not resolve registry revisions yet; the control plane
+    // already carries the revision from the applied plan (design §6.2).
+    return grpc::Status::OK;
 }
 
 grpc::Status LifecycleServiceImpl::Unload(grpc::ServerContext* context,
                                           const v1::UnloadRequest* request,
                                           v1::UnloadResponse* reply) {
-    (void)request;
     (void)reply;
     grpc::Status auth = check_instance_token(context, instance_token_);
     if (!auth.ok()) {
         return auth;
     }
-    return grpc::Status(grpc::UNIMPLEMENTED,
-                        "model Unload is implemented with M5 (PR-034..PR-043)");
+    if (!slot_->unbind(request->plan_id())) {
+        return grpc::Status(grpc::FAILED_PRECONDITION,
+                            "no generation slot bound to this plan_id, or a generation is active");
+    }
+    return grpc::Status::OK;
+}
+
+namespace {
+
+// Fallback provider while no weights are provisioned: an empty vocabulary
+// drives run_greedy_generation into its fail-closed kNoExecutor outcome
+// instead of letting the service dereference a null provider.
+class NoWeightsProvider final : public LogitsProvider {
+  public:
+    std::uint32_t vocab_size() const noexcept override { return 0; }
+    std::uint32_t eos_token() const noexcept override { return 0; }
+    bool compute_logits(std::span<const std::uint32_t>, float*) noexcept override {
+        return false;
+    }
+};
+
+grpc::Status generation_error_status(GenerationError error) {
+    switch (error) {
+        case GenerationError::kOk:
+            return grpc::Status::OK;
+        case GenerationError::kNotLoaded:
+            return grpc::Status(grpc::FAILED_PRECONDITION,
+                                "no model plan is bound to the generation slot; Load first");
+        case GenerationError::kPlanMismatch:
+            return grpc::Status(grpc::FAILED_PRECONDITION,
+                                "request plan does not match the loaded plan (PLAN_STALE)");
+        case GenerationError::kSlotBusy:
+            // Registered overload code: the single slot is the bounded queue.
+            return grpc::Status(grpc::RESOURCE_EXHAUSTED,
+                                "generation slot busy (OKK-SRV-OVERLOADED)");
+        case GenerationError::kNoExecutor:
+            return grpc::Status(
+                grpc::UNAVAILABLE,
+                "model weights are not provisioned; execution core lands with M5 (RT-COMP-007 "
+                "stable error, stream not reported as successful)");
+        case GenerationError::kInvalidRequest:
+            return grpc::Status(grpc::INVALID_ARGUMENT,
+                                "Generate requires a non-empty prompt and positive "
+                                "max_new_tokens");
+    }
+    return grpc::Status(grpc::UNKNOWN, "unmapped generation error");
+}
+
+}  // namespace
+
+InferenceServiceImpl::InferenceServiceImpl(GenerationSlot* slot, LogitsProvider* provider,
+                                           std::string instance_token)
+    : slot_(slot), provider_(provider), instance_token_(std::move(instance_token)) {}
+
+grpc::Status InferenceServiceImpl::GenerateStream(
+    grpc::ServerContext* context, const v1::GenerateRequest* request,
+    grpc::ServerWriter<v1::GenerateDelta>* writer) {
+    grpc::Status auth = check_instance_token(context, instance_token_);
+    if (!auth.ok()) {
+        return auth;
+    }
+
+    NoWeightsProvider no_weights;
+    LogitsProvider& provider = provider_ != nullptr ? *provider_ : no_weights;
+
+    GenerateParams params;
+    params.plan_id = request->plan_id();
+    params.correlation_id = request->correlation_id();
+    params.prompt_tokens =
+        std::span<const std::uint32_t>(request->prompt_tokens().data(),
+                                       static_cast<std::size_t>(request->prompt_tokens_size()));
+    params.max_new_tokens = request->max_new_tokens();
+
+    bool write_failed = false;
+    GenerationResult result = run_greedy_generation(
+        *slot_, params, provider, [&](std::uint32_t token) {
+            if (write_failed) {
+                return false;
+            }
+            v1::GenerateDelta delta;
+            delta.add_tokens(token);
+            delta.set_done(false);
+            if (!writer->Write(delta)) {
+                // Client cancellation or transport failure (RT-API-007):
+                // closing here reclaims the slot for the next request.
+                write_failed = true;
+                return false;
+            }
+            return true;
+        });
+
+    if (result.error != GenerationError::kOk) {
+        // Never stream a final delta after an error: the response must not be
+        // reported as successful (RT-COMP-007).
+        return generation_error_status(result.error);
+    }
+    if (write_failed) {
+        // Cancellation closes the stream cleanly per RT-API-007.
+        return grpc::Status::OK;
+    }
+
+    v1::GenerateDelta final_delta;
+    final_delta.set_done(true);
+    final_delta.set_finish_reason(result.finish == FinishReason::kStop ? "stop" : "length");
+    if (!writer->Write(final_delta)) {
+        return grpc::Status::OK;
+    }
+    return grpc::Status::OK;
 }
 
 DiagnosticsServiceImpl::DiagnosticsServiceImpl(EngineRuntimeState* state,
+                                               const core::RouteReporter* routes,
                                                std::string instance_token)
-    : state_(state), instance_token_(std::move(instance_token)) {}
+    : state_(state), routes_(routes), instance_token_(std::move(instance_token)) {}
 
 void DiagnosticsServiceImpl::fill_health(v1::EngineHealth* health) {
     health->set_state(map_state(state_->state()));
     health->set_compat_decision(state_->decision_text());
+    // diag-routes: per-operation-class route names, registered once per load
+    // and never mutated from the generation hot path (RT-OP-006).
+    if (routes_ != nullptr) {
+        for (const std::string& route : routes_->routes()) {
+            health->add_active_routes(route);
+        }
+    }
     const gpu::NvmlProbeResult probe = gpu::probe_nvml();
     if (probe.available) {
         v1::NvmlSnapshot* snapshot = health->mutable_nvml();
