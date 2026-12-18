@@ -3,8 +3,14 @@
 #include <mutex>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+// Guarded: MSVC builds also define NOMINMAX project-wide (unity-build fix);
+// an unguarded redefinition there trips warning C4005 under /WX.
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
