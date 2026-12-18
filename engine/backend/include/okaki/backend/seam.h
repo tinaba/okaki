@@ -125,6 +125,13 @@ class IBackend {
   virtual SeamError allocate_pinned(std::size_t bytes, std::unique_ptr<IPinnedBuffer>& out) noexcept = 0;
   virtual SeamError free_pinned(std::unique_ptr<IPinnedBuffer>& buffer) noexcept = 0;
 
+  /// Copies `bytes` from host memory into a device allocation at `dst_offset`.
+  /// Synchronous: it returns only once the copy is complete. This is the
+  /// load-time weight-placement primitive (RT-MEM-001); per-token weight
+  /// movement never goes through it (RT-MEM-002).
+  virtual SeamError copy_host_to_device(const void* src, std::size_t bytes,
+                                        IDeviceBuffer& dst, std::size_t dst_offset) noexcept = 0;
+
   virtual SeamError create_stream(std::unique_ptr<IStream>& out) noexcept = 0;
   virtual SeamError create_event(std::unique_ptr<IEvent>& out) noexcept = 0;
 

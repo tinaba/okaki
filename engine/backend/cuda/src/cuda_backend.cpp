@@ -573,6 +573,25 @@ class CudaBackend final : public IBackend {
     return SeamError::kOk;
   }
 
+  SeamError copy_host_to_device(const void* src, std::size_t bytes,
+                                IDeviceBuffer& dst, std::size_t dst_offset) noexcept override {
+    if (!initialized_) return SeamError::kNotInitialized;
+    if (src == nullptr || bytes == 0 || dst_offset > dst.size_bytes() ||
+        bytes > dst.size_bytes() - dst_offset) {
+      return SeamError::kInvalidArgument;
+    }
+    void* dst_ptr = static_cast<std::uint8_t*>(dst.data()) + dst_offset;
+    const int status = cudaMemcpy(dst_ptr, src, bytes, cudaMemcpyHostToDevice);
+    if (status != cudaSuccess) return translate_cuda_status(static_cast<int>(status));
+    // cudaMemcpy from pageable host memory may return once the bytes are
+    // staged while the DMA to device memory is still in flight. The seam
+    // contract promises the copy is complete on return, and the copy is
+    // issued on the legacy default stream, so synchronizing that stream
+    // here waits for the transfer to land before the loader exposes the
+    // buffer to consumers.
+    return translate_cuda_status(static_cast<int>(cudaStreamSynchronize(nullptr)));
+  }
+
   SeamError synchronize() noexcept override {
     return translate_cuda_status(static_cast<int>(cudaDeviceSynchronize()));
   }
@@ -614,6 +633,9 @@ class StubCudaBackend final : public IBackend {
     return SeamError::kUnsupported;
   }
   SeamError create_event(std::unique_ptr<IEvent>&) noexcept override {
+    return SeamError::kUnsupported;
+  }
+  SeamError copy_host_to_device(const void*, std::size_t, IDeviceBuffer&, std::size_t) noexcept override {
     return SeamError::kUnsupported;
   }
   SeamError synchronize() noexcept override { return SeamError::kUnsupported; }
