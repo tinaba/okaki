@@ -33,6 +33,8 @@ pub const OKK_TKN_MERGE_DEPENDENT: &str = "OKK-TKN-MERGE-DEPENDENT";
 pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
+pub const OKK_MDL_LOCATOR_ABSENT: &str = "OKK-MDL-LOCATOR-ABSENT";
+pub const OKK_MDL_DIGEST_MISMATCH: &str = "OKK-MDL-DIGEST-MISMATCH";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -64,6 +66,8 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_UNSUPPORTED,
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
+    OKK_MDL_LOCATOR_ABSENT,
+    OKK_MDL_DIGEST_MISMATCH,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -347,5 +351,25 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0022",
         http: 422,
         runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-LOCATOR-ABSENT",
+        severity: "error",
+        component: "MDL",
+        explanation: "A Load request arrived without the OD-12 model locator: `model_registry_id` or `model_file_path` is empty, or `model_digest_sha256` is not exactly 64 lowercase-hex characters. The engine fails closed rather than loading a plan whose model identity cannot be verified (OD-12, design §16).",
+        remediation: "Re-issue the load through the control plane so the admission plan's registry entry is resolved into the locator triplet (registry ID, absolute file path, SHA-256 digest); do not hand-craft Load requests or drop the digest field.",
+        kb: "OKK-KB-0029",
+        http: 400,
+        runbook: "docs/runbooks/model-load-locator-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-DIGEST-MISMATCH",
+        severity: "error",
+        component: "MDL",
+        explanation: "The model locator file's SHA-256 differs from the digest carried on the Load request, or the locator file cannot be read (missing, empty, or no permission). The engine refuses to map or bind the plan; a model file is never loaded on trust alone.",
+        remediation: "Re-run the acquisition's VERIFY step for the model so the staged file matches its registry digest, then retry the load; if the digest itself is wrong, re-check the registry entry against the publisher's published checksum before trusting it again.",
+        kb: "OKK-KB-0030",
+        http: 409,
+        runbook: "docs/runbooks/model-load-locator-rejected.md",
     },
 ];
