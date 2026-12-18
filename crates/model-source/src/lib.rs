@@ -123,9 +123,34 @@ impl SourceRef {
                 ));
             }
             let after_scheme = &url["https://".len()..];
-            let host = after_scheme.split(['/', '?']).next().unwrap_or("");
-            if host.is_empty() || !host.chars().all(|c| !c.is_whitespace() && !c.is_control()) {
+            let hostport = after_scheme.split(['/', '?']).next().unwrap_or("");
+            if hostport.is_empty()
+                || !hostport
+                    .chars()
+                    .all(|c| !c.is_whitespace() && !c.is_control())
+            {
                 return Err(reject_url("a non-empty host is required".into()));
+            }
+            // Split off an optional port: it must be present and fully
+            // numeric, so `https://:443/…` or `https://host:abc/…` are
+            // rejected instead of being treated as valid hosts.
+            let host = match hostport.split_once(':') {
+                Some((h, port)) => {
+                    if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                        return Err(reject_url("the port must be numeric".into()));
+                    }
+                    h
+                }
+                None => hostport,
+            };
+            if host.is_empty()
+                || !host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+            {
+                return Err(reject_url(
+                    "the host must be a non-empty DNS name (letters, digits, `-`, `.`)".into(),
+                ));
             }
             if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
                 return Err(reject_url("url must not contain whitespace".into()));

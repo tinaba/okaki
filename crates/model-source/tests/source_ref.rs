@@ -128,6 +128,11 @@ fn url_requires_https_and_a_canonical_digest_fragment() {
         &format!("url:https://example.com/m.gguf#{}A", &DIGEST[..63]),
         // empty host
         "url:https://#abc",
+        // port-only or non-numeric-port host
+        &format!("url:https://:443/m.gguf#{}", DIGEST),
+        &format!("url:https://example.com:abc/m.gguf#{}", DIGEST),
+        // host with characters outside the DNS alphabet
+        &format!("url:https://exa_mple.com/m.gguf#{}", DIGEST),
         // whitespace inside
         "url:https://example.com/ m.gguf",
     ] {
