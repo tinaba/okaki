@@ -1,3 +1,4 @@
+use axum::body::Bytes;
 use axum::routing::post;
 use axum::{
     extract::{Path, Request, State},
@@ -945,6 +946,7 @@ async fn admin_staging_list(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StagingRemoveBody {
     #[serde(default)]
     confirm: bool,
@@ -956,10 +958,37 @@ struct StagingRemoveBody {
 async fn admin_staging_remove(
     State(services): State<StagingState>,
     Path(id): Path<String>,
-    body: Option<Json<StagingRemoveBody>>,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
-    // Confirmation first, so a malformed request never touches disk.
-    if !body.is_some_and(|b| b.confirm) {
+    // Confirmation first, so nothing touches disk without an explicit
+    // `confirm: true`. An empty body is a confirmation rejection, but a
+    // malformed body is a parse failure that must *also* be audited —
+    // rejected attempts are never silent.
+    let confirm = if body.is_empty() {
+        false
+    } else {
+        match serde_json::from_slice::<StagingRemoveBody>(&body) {
+            Ok(parsed) => parsed.confirm,
+            Err(_) => {
+                let _ = services.audit.lock().unwrap().record(
+                    "operator",
+                    "admin.staging.remove",
+                    &id,
+                    "rejected",
+                    None,
+                    Some("malformed request body (OKK-ADM-0002)"),
+                );
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(ApiError {
+                        code: codes::OKK_ADM_0002,
+                        message: "request body is not valid JSON for this endpoint".to_string(),
+                    }),
+                ));
+            }
+        }
+    };
+    if !confirm {
         let _ = services.audit.lock().unwrap().record(
             "operator",
             "admin.staging.remove",
@@ -973,6 +1002,31 @@ async fn admin_staging_remove(
             Json(ApiError {
                 code: codes::OKK_ADM_0001,
                 message: "staging removal requires confirm=true in the JSON body".to_string(),
+            }),
+        ));
+    }
+    // Audit-before-effect: the removal is logged before it happens, so a
+    // successful removal can never exist without its audit entry
+    // (RT-ADMGT-003). An audit write failure aborts the request untouched.
+    if services
+        .audit
+        .lock()
+        .unwrap()
+        .record(
+            "operator",
+            "admin.staging.remove",
+            &id,
+            "initiated",
+            None,
+            None,
+        )
+        .is_err()
+    {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: "audit log write failed; staging removal not performed".to_string(),
             }),
         ));
     }
@@ -1044,20 +1098,22 @@ fn app_router(
 }
 
 fn default_state_dir() -> PathBuf {
+    // A missing or unusable home directory must not yield a relative state
+    // path: `StagingArea::open` refuses relative roots fail-closed, which
+    // would make the daemon unstartable merely because HOME is unset (for
+    // example under a service account). Fall back to the working directory
+    // as an absolute base.
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
+        .ok()
+        .filter(|home| !home.trim().is_empty() && PathBuf::from(home).is_absolute())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     if cfg!(windows) {
-        PathBuf::from(home)
-            .join("AppData")
-            .join("Local")
-            .join("Okaki")
+        home.join("AppData").join("Local").join("Okaki")
     } else {
-        PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("okaki")
+        home.join(".local").join("state").join("okaki")
     }
 }
 
@@ -1486,6 +1542,18 @@ mod tests {
     /// Staging router nested at its production prefix over a throwaway
     /// staging root, for full-URI tests (PR-059).
     fn staging_test_router() -> (Router, okaki_staging::StagingArea, PathBuf) {
+        let (router, area, root, _) = staging_test_router_with_audit();
+        (router, area, root)
+    }
+
+    /// Same router, but hands back the audit store so tests can assert that
+    /// every outcome — including parse failures — left an audit entry.
+    fn staging_test_router_with_audit() -> (
+        Router,
+        okaki_staging::StagingArea,
+        PathBuf,
+        Arc<Mutex<AuditStore>>,
+    ) {
         let root = std::env::temp_dir().join(format!("okakid-staging-test-{}", Uuid::new_v4()));
         let area = okaki_staging::StagingArea::open(root.clone()).expect("open staging area");
         let audit = Arc::new(Mutex::new(
@@ -1495,10 +1563,10 @@ mod tests {
             "/admin/v1/staging",
             staging_router(StagingState {
                 area: Arc::new(Mutex::new(area.clone())),
-                audit,
+                audit: audit.clone(),
             }),
         );
-        (router, area, root)
+        (router, area, root, audit)
     }
 
     async fn delete_json(
@@ -1653,6 +1721,34 @@ mod tests {
         // confirmation rejection.
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(payload["code"], "OKK-ADM-0001");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn staging_remove_malformed_body_is_audited_rejection() {
+        let (router, area, root, audit) = staging_test_router_with_audit();
+        let id = fake_digest(0x55);
+        area.begin(&id, 4).expect("begin");
+        // A body that does not parse is a rejection like any other: audited,
+        // and never allowed to bypass the confirm gate silently.
+        let response = axum::http::Request::delete(format!("/admin/v1/staging/{id}"))
+            .body(axum::body::Body::from("{not json"))
+            .unwrap();
+        let (status, payload) = finish_json(router.oneshot(response).await.unwrap()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(payload["code"], "OKK-ADM-0002");
+        let rejections: i64 = audit
+            .lock()
+            .unwrap()
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM audit WHERE result = 'rejected'",
+                params![],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rejections, 1);
+        assert!(root.join(&id[..2]).join(&id).exists());
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -290,3 +290,91 @@ fn relative_root_is_refused_fail_closed() {
         StagingArea::open(std::path::PathBuf::from("relative/staging")).expect_err("must refuse");
     assert!(matches!(err, StagingError::Io { .. }));
 }
+
+#[test]
+fn truncated_data_file_below_verified_boundary_is_refused() {
+    let (area, root) = area("truncated");
+    let digest = digest_of(b"content");
+    let mut download = area.begin(&digest, 12).expect("begin");
+    download.record_verified_chunk(0, b"hello ").expect("chunk");
+    let dir = root.join(&digest[..2]).join(&digest);
+    // A crash or bit-rot removed verified bytes below the boundary; the
+    // recorded progress can no longer be trusted.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(STAGING_DATA_FILE))
+        .unwrap()
+        .set_len(2)
+        .unwrap();
+
+    let reopened = area.begin(&digest, 12).expect("reopen");
+    let err = reopened.prepare_resume().expect_err("must refuse");
+    assert_eq!(err.code().0, "OKK-MDL-STAGING-CORRUPT");
+    cleanup(&root);
+}
+
+#[test]
+fn altered_verified_bytes_below_boundary_are_refused() {
+    let (area, root) = area("altered");
+    let digest = digest_of(b"content");
+    let mut download = area.begin(&digest, 12).expect("begin");
+    download.record_verified_chunk(0, b"hello ").expect("chunk");
+    let dir = root.join(&digest[..2]).join(&digest);
+    // Bit-rot rewrote a byte below the verified boundary; the per-chunk
+    // digests must catch it instead of resuming onto corrupt data.
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(STAGING_DATA_FILE))
+            .unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(b"J").unwrap();
+    }
+
+    let reopened = area.begin(&digest, 12).expect("reopen");
+    let err = reopened.prepare_resume().expect_err("must refuse");
+    assert_eq!(err.code().0, "OKK-MDL-STAGING-CORRUPT");
+    cleanup(&root);
+}
+
+#[test]
+fn missing_data_file_with_proven_prefix_is_corrupt_not_resumable() {
+    let (area, root) = area("missing-data");
+    let digest = digest_of(b"content");
+    let mut download = area.begin(&digest, 12).expect("begin");
+    download.record_verified_chunk(0, b"hello ").expect("chunk");
+    let dir = root.join(&digest[..2]).join(&digest);
+    std::fs::remove_file(dir.join(STAGING_DATA_FILE)).unwrap();
+
+    let listing = area.list(0).expect("list");
+    assert_eq!(listing[0].state, "corrupt");
+
+    let reopened = area.begin(&digest, 12).expect("reopen");
+    let err = reopened.prepare_resume().expect_err("must refuse");
+    assert_eq!(err.code().0, "OKK-MDL-STAGING-CORRUPT");
+    cleanup(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_shard_is_refused_for_removal_and_survives() {
+    use std::os::unix::fs::symlink;
+
+    let (area, root) = area("symlink-shard");
+    let digest = digest_of(b"content");
+    let outside = temp_root("symlink-outside");
+    let foreign = outside.join("precious");
+    std::fs::create_dir_all(foreign.join(&digest)).unwrap();
+    std::fs::write(foreign.join(&digest).join(STAGING_DATA_FILE), b"keep").unwrap();
+    symlink(&foreign, root.join(&digest[..2])).expect("symlink shard");
+
+    let err = area.remove(&digest).expect_err("must refuse");
+    assert_eq!(err.code().0, "OKK-MDL-STAGING-CORRUPT");
+    assert!(
+        foreign.join(&digest).join(STAGING_DATA_FILE).exists(),
+        "removal must not follow a linked shard outside the staging root"
+    );
+    cleanup(&root);
+    cleanup(&outside);
+}

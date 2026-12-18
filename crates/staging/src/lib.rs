@@ -183,6 +183,25 @@ impl StagingArea {
         Ok(self.root.join(&id[..2]).join(id))
     }
 
+    /// Refuses to operate through a symlinked shard or entry directory: a
+    /// link planted inside the staging tree would otherwise redirect the
+    /// recursive removal outside the staging root (SEC-007).
+    fn ensure_not_linked(&self, dir: &Path) -> Result<(), StagingError> {
+        let shard = dir.parent().expect("entry dir has a parent");
+        for path in [shard, dir] {
+            let meta = fs::symlink_metadata(path)
+                .map_err(|e| Self::io(format!("failed to inspect {}: {e}", path.display())))?;
+            if meta.file_type().is_symlink() {
+                return Err(StagingError::Corrupt {
+                    detail: format!(
+                        "refusing to remove symlinked staging path {}",
+                        path.display()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
     fn record_path(dir: &Path) -> PathBuf {
         dir.join(STAGING_RECORD_FILE)
     }
@@ -318,12 +337,29 @@ impl StagingArea {
         let (verified_bytes, expected_total_bytes, updated_at_unix_ms, corrupt_reason) =
             match record {
                 Some(record) => match verified_boundary(&record) {
-                    Some(boundary) => (
-                        boundary,
-                        record.expected_total_bytes,
-                        record.updated_at_unix_ms,
-                        None,
-                    ),
+                    Some(boundary) => {
+                        // A record naming a different digest, or one whose
+                        // verified prefix the data file does not back, is
+                        // corrupt — never a silent resume.
+                        let reason = if record.content_digest != id {
+                            Some(format!(
+                                "record names digest {} but directory names {id}",
+                                record.content_digest
+                            ))
+                        } else if bytes_on_disk < boundary {
+                            Some(format!(
+                                "data file holds {bytes_on_disk} bytes, record proves {boundary} verified"
+                            ))
+                        } else {
+                            None
+                        };
+                        (
+                            boundary,
+                            record.expected_total_bytes,
+                            record.updated_at_unix_ms,
+                            reason,
+                        )
+                    }
                     None => (
                         0,
                         record.expected_total_bytes,
@@ -369,6 +405,7 @@ impl StagingArea {
         if !dir.exists() {
             return Err(StagingError::Absent(id.to_string()));
         }
+        self.ensure_not_linked(&dir)?;
         let bytes_on_disk = fs::metadata(Self::data_path(&dir))
             .map(|m| m.len())
             .unwrap_or(0);
@@ -425,14 +462,75 @@ impl StagedDownload {
         })
     }
 
-    /// Truncates any on-disk bytes beyond the verified boundary. A crash
-    /// can leave a longer `part.bin` than the record proves; those bytes
-    /// were never verified and must not be resumed onto or exposed.
+    /// Truncates any on-disk bytes beyond the verified boundary and
+    /// re-hashes every recorded chunk, so a missing, truncated, or altered
+    /// verified prefix is refused fail-closed instead of resumed onto
+    /// (RT-MOD-004). A crash can leave a longer `part.bin` than the record
+    /// proves; those bytes were never verified and are truncated before the
+    /// download continues.
     pub fn prepare_resume(&self) -> Result<u64, StagingError> {
         let boundary = self.resume_offset()?;
         let data_path = Self::static_data_path(&self.dir);
-        match fs::metadata(&data_path) {
-            Ok(meta) if meta.len() > boundary => {
+        let on_disk = match fs::metadata(&data_path) {
+            Ok(meta) => Some(meta.len()),
+            // A freshly begun entry has no data file yet; anything the
+            // record proves must be backed by real bytes.
+            Err(_) if boundary == 0 => None,
+            Err(e) => {
+                return Err(StagingError::Corrupt {
+                    detail: format!(
+                        "data file missing but the record proves {boundary} verified bytes: {e}"
+                    ),
+                });
+            }
+        };
+        if let Some(len) = on_disk {
+            if len < boundary {
+                return Err(StagingError::Corrupt {
+                    detail: format!(
+                        "data file holds {len} bytes, record proves {boundary} verified; restart the download"
+                    ),
+                });
+            }
+        }
+        // Re-hash every recorded chunk against the data file so bit-rot or
+        // altered bytes below the boundary are detected before resuming.
+        {
+            let mut file = File::open(&data_path).map_err(|e| StagingError::Corrupt {
+                detail: format!(
+                    "cannot reopen {} for verification: {e}",
+                    data_path.display()
+                ),
+            })?;
+            for chunk in &self.record.chunks {
+                file.seek(SeekFrom::Start(chunk.offset))
+                    .map_err(|e| StagingError::Io {
+                        detail: format!(
+                            "failed to seek {} for verification: {e}",
+                            data_path.display()
+                        ),
+                    })?;
+                let mut buf = vec![0u8; chunk.length as usize];
+                file.read_exact(&mut buf)
+                    .map_err(|e| StagingError::Corrupt {
+                        detail: format!(
+                            "cannot read chunk at offset {} from {}: {e}",
+                            chunk.offset,
+                            data_path.display()
+                        ),
+                    })?;
+                if sha256_hex(&buf) != chunk.digest {
+                    return Err(StagingError::Corrupt {
+                        detail: format!(
+                            "chunk at offset {} does not match its recorded digest; restart the download",
+                            chunk.offset
+                        ),
+                    });
+                }
+            }
+        }
+        if let Some(len) = on_disk {
+            if len > boundary {
                 let file = OpenOptions::new()
                     .write(true)
                     .open(&data_path)
@@ -449,11 +547,9 @@ impl StagedDownload {
                     ),
                 })?;
             }
-            Ok(_) | Err(_) => {}
         }
         Ok(boundary)
     }
-
     fn static_data_path(dir: &Path) -> PathBuf {
         dir.join(STAGING_DATA_FILE)
     }
