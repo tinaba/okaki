@@ -131,26 +131,39 @@ impl SourceRef {
             {
                 return Err(reject_url("a non-empty host is required".into()));
             }
-            // Split off an optional port: it must be present and fully
-            // numeric, so `https://:443/…` or `https://host:abc/…` are
-            // rejected instead of being treated as valid hosts.
-            let host = match hostport.split_once(':') {
-                Some((h, port)) => {
-                    if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
-                        return Err(reject_url("the port must be numeric".into()));
-                    }
-                    h
+            if hostport.starts_with('[') {
+                // Bracketed IPv6 literal: `[<address>]` with an optional
+                // numeric port after the closing bracket (RFC 3986 §3.2.2).
+                // The colons inside the brackets belong to the address, so
+                // the DNS host/port split below must not apply to them.
+                if !is_ipv6_authority(hostport) {
+                    return Err(reject_url(
+                        "a bracketed host must be an IPv6 literal in `[...]` with an optional numeric port"
+                            .into(),
+                    ));
                 }
-                None => hostport,
-            };
-            if host.is_empty()
-                || !host
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-            {
-                return Err(reject_url(
-                    "the host must be a non-empty DNS name (letters, digits, `-`, `.`)".into(),
-                ));
+            } else {
+                // Split off an optional port: it must be present and fully
+                // numeric, so `https://:443/…` or `https://host:abc/…` are
+                // rejected instead of being treated as valid hosts.
+                let host = match hostport.split_once(':') {
+                    Some((h, port)) => {
+                        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                            return Err(reject_url("the port must be numeric".into()));
+                        }
+                        h
+                    }
+                    None => hostport,
+                };
+                if host.is_empty()
+                    || !host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+                {
+                    return Err(reject_url(
+                        "the host must be a non-empty DNS name (letters, digits, `-`, `.`)".into(),
+                    ));
+                }
             }
             if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
                 return Err(reject_url("url must not contain whitespace".into()));
@@ -335,6 +348,100 @@ fn is_canonical_sha256_hex(value: &str) -> bool {
         && value
             .chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// Returns true when `hostport` is a bracketed IPv6 authority:
+/// `[<address>]` with an optional numeric port after the closing bracket
+/// (RFC 3986 §3.2.2). Anything else — unbalanced brackets, zone indexes,
+/// non-numeric ports, trailing characters — is rejected.
+fn is_ipv6_authority(hostport: &str) -> bool {
+    let Some(rest) = hostport.strip_prefix('[') else {
+        return false;
+    };
+    let Some((addr, tail)) = rest.split_once(']') else {
+        return false;
+    };
+    if !valid_ipv6_address(addr) {
+        return false;
+    }
+    // Only an optional `:<port>` may follow the closing bracket.
+    match tail.strip_prefix(':') {
+        None => tail.is_empty(),
+        Some(port) => !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()),
+    }
+}
+
+/// Validates the IPv6 address text inside URL brackets (brackets excluded).
+///
+/// Structural grammar check (not a full resolver): 16-bit groups of 1–4 hex
+/// digits separated by single colons, at most one `::` compression covering
+/// one or more groups, and an optional dotted-quad IPv4 tail in the final
+/// position. Without compression there must be exactly eight groups (the
+/// dotted-quad tail counts as two); with `::` at most seven.
+fn valid_ipv6_address(addr: &str) -> bool {
+    if addr.is_empty() {
+        return false;
+    }
+    let (left, right) = match addr.split_once("::") {
+        Some((l, r)) => (Some(l), Some(r)),
+        None => (Some(addr), None),
+    };
+    if right.is_some_and(|r| r.contains("::")) {
+        return false;
+    }
+    // A dotted-quad tail may only sit in the final position of the address,
+    // so it is allowed on the right side (or the only side).
+    let left_ok = left.is_none_or(|l| valid_ipv6_side(l, right.is_none()));
+    let right_ok = right.is_none_or(|r| valid_ipv6_side(r, true));
+    if !left_ok || !right_ok {
+        return false;
+    }
+    let total = ipv6_group_count(left.unwrap_or("")) + ipv6_group_count(right.unwrap_or(""));
+    match right {
+        None => total == 8,
+        Some(_) => total <= 7,
+    }
+}
+
+/// Validates one `::`-delimited side of an IPv6 literal: colon-separated
+/// groups of 1–4 hex digits, with a dotted-quad tail allowed only when
+/// `allow_dotted_last` and only in final position.
+fn valid_ipv6_side(side: &str, allow_dotted_last: bool) -> bool {
+    if side.is_empty() {
+        return true;
+    }
+    let parts: Vec<&str> = side.split(':').collect();
+    parts.iter().enumerate().all(|(i, group)| {
+        if allow_dotted_last && i + 1 == parts.len() && group.contains('.') {
+            is_dotted_quad(group)
+        } else {
+            !group.is_empty() && group.len() <= 4 && group.chars().all(|c| c.is_ascii_hexdigit())
+        }
+    })
+}
+
+/// Counts the 16-bit groups on one `::`-delimited side; a dotted-quad tail
+/// counts as two groups.
+fn ipv6_group_count(side: &str) -> usize {
+    if side.is_empty() {
+        return 0;
+    }
+    let last = side.rsplit(':').next().unwrap_or("");
+    side.split(':').count() + usize::from(last.contains('.'))
+}
+
+/// Validates a dotted-quad IPv4 tail: exactly four decimal octets in 0..=255.
+fn is_dotted_quad(s: &str) -> bool {
+    let mut octets = s.split('.');
+    (0..4).all(|_| match octets.next() {
+        Some(part) => {
+            !part.is_empty()
+                && part.len() <= 3
+                && part.chars().all(|c| c.is_ascii_digit())
+                && part.parse::<u8>().is_ok()
+        }
+        None => false,
+    }) && octets.next().is_none()
 }
 
 fn contains_forbidden(chars: &[char], value: &str) -> bool {

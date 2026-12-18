@@ -143,6 +143,64 @@ fn url_requires_https_and_a_canonical_digest_fragment() {
 }
 
 #[test]
+fn url_accepts_bracketed_ipv6_hosts_and_round_trips() {
+    // RFC 3986 §3.2.2: IPv6 literals sit in brackets; only an optional
+    // numeric port may follow the closing bracket.
+    for good in [
+        // no port
+        &format!("url:https://[2001:db8::1]/m.gguf#{DIGEST}"),
+        // with port
+        &format!("url:https://[2001:db8::1]:8443/m.gguf#{DIGEST}"),
+        // loopback and all-zeros compression forms
+        &format!("url:https://[::1]/m.gguf#{DIGEST}"),
+        &format!("url:https://[::]:443/m.gguf#{DIGEST}"),
+        // full eight-group form
+        &format!("url:https://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]/m.gguf#{DIGEST}"),
+        // dotted-quad IPv4 tail in the final position
+        &format!("url:https://[::ffff:203.0.113.195]/m.gguf#{DIGEST}"),
+    ] {
+        let parsed =
+            SourceRef::parse(good).unwrap_or_else(|e| panic!("{good} must parse, got {e}"));
+        assert_eq!(parsed.to_string(), *good, "round-trip for {good}");
+    }
+}
+
+#[test]
+fn url_rejects_malformed_ipv6_authorities() {
+    for bad in [
+        // unbalanced brackets
+        &format!("url:https://[2001:db8::1/m.gguf#{DIGEST}"),
+        &format!("url:https://2001:db8::1]/m.gguf#{DIGEST}"),
+        // colon-split DNS path would mangle this: bare address, no brackets
+        &format!("url:https://2001:db8::1/m.gguf#{DIGEST}"),
+        // empty brackets
+        &format!("url:https://[]/m.gguf#{DIGEST}"),
+        // zone index
+        &format!("url:https://[fe80::1%eth0]/m.gguf#{DIGEST}"),
+        // non-numeric port after the bracket
+        &format!("url:https://[::1]:https/m.gguf#{DIGEST}"),
+        // empty port after the bracket
+        &format!("url:https://[::1]:/m.gguf#{DIGEST}"),
+        // trailing characters after the closing bracket
+        &format!("url:https://[::1]x/m.gguf#{DIGEST}"),
+        // second `::` compression
+        &format!("url:https://[1::2::3]/m.gguf#{DIGEST}"),
+        // too many groups without compression
+        &format!("url:https://[1:2:3:4:5:6:7:8:9]/m.gguf#{DIGEST}"),
+        // overlong group
+        &format!("url:https://[12345::1]/m.gguf#{DIGEST}"),
+        // bare IPv4 is not an IPv6 literal
+        &format!("url:https://[203.0.113.195]/m.gguf#{DIGEST}"),
+        // non-hex characters
+        &format!("url:https://[gggg::1]/m.gguf#{DIGEST}"),
+    ] {
+        let err = SourceRef::parse(bad).unwrap_err();
+        assert_eq!(err.code().get(), "OKK-MDL-SRCREF-INVALID", "{bad}");
+        assert!(matches!(err, SourceRefError::InvalidUrl { .. }), "{bad}");
+    }
+}
+
+#[test]
 fn local_requires_a_path_and_defers_root_containment() {
     let err = SourceRef::parse("local:").unwrap_err();
     assert!(matches!(err, SourceRefError::InvalidLocal { .. }));
