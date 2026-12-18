@@ -873,12 +873,18 @@ fn authorise_model_load(
 /// future model load path consults (RT-ADM-006) and the audit entry that
 /// keeps admission mutations reconstructable (PM-03).
 fn admission_router(services: AdmissionState) -> Router {
+    // Every admission request body is loopback-operator input; bound it at
+    // the transport layer as well as inside `parse_apply_body` so neither
+    // POST route can be made to buffer an arbitrarily large payload.
     Router::new()
         .route("/dry-run", post(admin_admission_dry_run))
         .route("/apply", post(admin_admission_apply))
         .route("/applied", get(admin_admission_applied))
         .route("/plans", get(admin_admission_plans))
         .route("/plans/{plan_id}", get(admin_admission_plan_detail))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            MAX_ADM_APPLY_BODY_BYTES,
+        ))
         .with_state(services)
 }
 
