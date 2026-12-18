@@ -12,8 +12,6 @@
 
 namespace {
 
-int g_failures = 0;
-
 #define CHECK_OK(expr)                                                  \
   do {                                                                  \
     auto okaki_seam_error = (expr);                                     \
