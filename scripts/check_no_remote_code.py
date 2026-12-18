@@ -18,9 +18,12 @@ true as the dependency graph and source tree grow, and fails CI (exit 1) on:
 
 Dependency declarations are read as TOML (never line regexes), so renamed
 (`package = "..."`) and table-style declarations are resolved and commented-
-out text never flags. This requires Python 3.11+ (`tomllib`); CI uses the
-ubuntu-latest default interpreter, and `--self-test` exercises the scan with
-synthetic fixtures.
+out text never flags. Both Cargo spellings of the dev/build tables
+(`dev-dependencies` and `dev_dependencies`, likewise for build) are scanned.
+This requires Python 3.11+ (`tomllib`); CI uses the ubuntu-latest default
+interpreter, and `--self-test` exercises the scan with synthetic fixtures. A
+manifest the parser cannot read is a gate FAILURE, never a silent skip: the
+gate fails closed, so an unverified declaration can never pass unnoticed.
 
 Docs (docs/) legitimately discuss the concept normatively and are not
 scanned; this script is exempt by path. Additions to BANNED_DEPS or new
@@ -91,10 +94,19 @@ def _iter_dep_tables(manifest: dict):
 
     Covers regular, dev, and build dependencies, their target-specific
     variants, and the workspace table — the forms Cargo allows declarations
-    in. Commented-out text is invisible to the TOML parser, so it never
-    flags (a line-regex scanner did).
+    in. Cargo accepts both the hyphenated and the underscored spelling of
+    the dev/build tables, so both are scanned; skipping one spelling let a
+    banned declaration hide there until the lockfile happened to record it.
+    Commented-out text is invisible to the TOML parser, so it never flags
+    (a line-regex scanner did).
     """
-    sections = ("dependencies", "dev-dependencies", "build-dependencies")
+    sections = (
+        "dependencies",
+        "dev-dependencies",
+        "dev_dependencies",
+        "build-dependencies",
+        "build_dependencies",
+    )
     for section in sections:
         deps = manifest.get(section)
         if isinstance(deps, dict):
@@ -163,13 +175,20 @@ def check_banned_deps(files: list[Path]) -> list[str]:
     for path in files:
         if path.name not in ("Cargo.toml", "Cargo.lock"):
             continue
+        rel = path.relative_to(ROOT).as_posix()
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
-        except (OSError, ValueError):
-            # Unreadable or malformed manifests are cargo's/deny's failure,
-            # not this gate's; malformed TOML fails every build regardless.
+        except (OSError, ValueError) as exc:
+            # Fail closed: a manifest this gate cannot parse is a gate
+            # failure, never a silent skip. Cargo may accept manifest syntax
+            # this interpreter's tomllib rejects (e.g. newer TOML forms), so
+            # the remedy is to upgrade the parser or normalize the syntax —
+            # not to pass an unverified manifest.
+            problems.append(
+                f"{rel}: cannot parse for the dependency gate ({exc}); the "
+                "gate fails closed rather than skip an unverified manifest"
+            )
             continue
-        rel = path.relative_to(ROOT).as_posix()
         if path.name == "Cargo.lock":
             for name in banned_in_lock(data):
                 problems.append(
@@ -223,7 +242,8 @@ def self_test() -> int:
 
     Covers the review-found gaps: lockfile package names as values, renamed
     (aliased) dependencies, table-style declarations, target-specific and
-    workspace tables, and commented-out declarations that must NOT flag.
+    workspace tables, underscored (`dev_dependencies`/`build_dependencies`)
+    table spellings, and commented-out declarations that must NOT flag.
     """
     failures: list[str] = []
 
@@ -274,6 +294,23 @@ def self_test() -> int:
 
     commented = tomllib.loads('# pyo3 = "0.28"\nserde = "1"\n')
     expect(banned_in_manifest(commented) == [], "commented declaration flagged")
+
+    underscored = tomllib.loads(
+        """
+        [dev_dependencies]
+        pyo3 = "0.28"
+
+        [build_dependencies]
+        rustpython = "0.6"
+
+        [target.'cfg(unix)'.build_dependencies]
+        quickjs = "0.2"
+        """
+    )
+    found_u = {pkg for _, _, pkg in banned_in_manifest(underscored)}
+    expect("pyo3" in found_u, "underscored dev_dependencies missed")
+    expect("rustpython" in found_u, "underscored build_dependencies missed")
+    expect("quickjs" in found_u, "underscored target build_dependencies missed")
 
     if failures:
         print("dependency-scan self-test FAILED:", file=sys.stderr)
