@@ -1035,7 +1035,20 @@ fn ensure_local_json_request(
             }),
         )
     };
-    if headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some("application/json") {
+    let is_json_media_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| {
+            // RFC 9110 §8.3.1: the media type itself is case-insensitive and
+            // may carry parameters after `;` (e.g. `application/json;
+            // charset=utf-8`). Only the type token is compared; parameters
+            // cannot smuggle a form encoding past this guard.
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+        });
+    if !is_json_media_type {
         return Err(deny(
             "this endpoint requires Content-Type: application/json".to_string(),
         ));
@@ -2831,6 +2844,52 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         // Nothing was accepted or audited.
+        assert!(audit_operations(&audit).is_empty());
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_json_media_type_is_case_and_parameter_tolerant() {
+        let (router, _audit, _models) = model_test_router();
+        // RFC 9110: the media type token is case-insensitive and may carry
+        // parameters; both spellings are ordinary operator clients.
+        for content_type in [
+            "Application/JSON",
+            "APPLICATION/JSON",
+            "application/json; charset=utf-8",
+            "application/json ;charset=UTF-8",
+        ] {
+            let (status, payload) = post_models_with_headers(
+                router.clone(),
+                "/admin/v1/models/gate-acceptance",
+                &[("content-type", content_type)],
+                serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{content_type}");
+            assert!(payload["acceptance_id"].is_string(), "{content_type}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_rejects_lookalike_json_media_types() {
+        let (router, audit, _models) = model_test_router();
+        // A parameter or suffix cannot smuggle a non-JSON type past the
+        // guard: only the exact type token counts.
+        for content_type in [
+            "application/jsonp",
+            "text/json",
+            "application/jsonx; charset=utf-8",
+            "application/xml; type=json",
+        ] {
+            let (status, _) = post_models_with_headers(
+                router.clone(),
+                "/admin/v1/models/gate-acceptance",
+                &[("content-type", content_type)],
+                serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{content_type}");
+        }
         assert!(audit_operations(&audit).is_empty());
     }
 
