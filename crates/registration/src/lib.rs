@@ -1,0 +1,642 @@
+//! M8 VERIFY + REGISTER: the atomic model-registration commit point
+//! (PR-060; RT-MOD-005/006/011, AC-011, design §8 steps 4–5).
+//!
+//! VERIFY hashes every acquired file with SHA-256 and compares it against
+//! the ready manifest; REGISTER is the single atomic commit point — a
+//! SQLite transaction plus a filesystem directory rename — after which the
+//! model becomes `READY` with its full manifest (source URL, immutable
+//! revision, per-file digests, format, quantization, tokenizer identity,
+//! chat-template identity, license metadata, acquisition time, tool
+//! version). A crash anywhere before the commit can never expose a partial
+//! model: an uncommitted transaction rolls back and the prepared files stay
+//! in an invisible `.tmp-*` directory that the age-limited sweep removes.
+//!
+//! The crate is transport-free (no HTTP, no downloader): it consumes an
+//! already-staged directory and a validated manifest, so the M8 acquisition
+//! orchestrator can wire it without dragging in transport dependencies.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use errors::{codes, ErrorCode};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Maximum accepted length of a model ID (single path component).
+pub const MODEL_ID_MAX_LEN: usize = 128;
+
+/// One verified file entry of a ready manifest (RT-MOD-011).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestFile {
+    /// Path relative to the model directory, `/`-separated, never `..`.
+    pub relative_path: String,
+    /// Lowercase hex SHA-256 of the file content.
+    pub sha256: String,
+    /// Expected size in bytes.
+    pub bytes: u64,
+}
+
+/// The READY manifest recorded at registration (RT-MOD-011).
+///
+/// Every field is required except `quantization`; the manifest digest is
+/// the SHA-256 of the canonical JSON serialization of this struct, so field
+/// order is part of the identity and the struct must not be reordered
+/// casually.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadyManifest {
+    /// Registry ID; also the final directory name under the models root.
+    pub model_id: String,
+    /// Source reference as acquired (`hf:<repo>@<rev>`, `url:...`, `local:...`).
+    pub source_url: String,
+    /// The immutable revision the acquisition resolved to (RT-MOD-001).
+    pub immutable_revision: String,
+    /// All model files with their digests (RT-MOD-005/011).
+    pub files: Vec<ManifestFile>,
+    /// Container format, e.g. `gguf`.
+    pub format: String,
+    /// Quantization label, if the format carries one.
+    pub quantization: Option<String>,
+    /// Tokenizer identity (pre-tokenizer identity is part of it, OD-11).
+    pub tokenizer_identity: String,
+    /// Chat-template identity digest (OD-7/OD-9).
+    pub chat_template_identity: String,
+    /// License metadata as reviewed at acquisition (RT-MOD-002).
+    pub license_metadata: String,
+    /// Acquisition completion time, unix milliseconds.
+    pub acquired_at_unix_ms: u64,
+    /// Version of the okaki tooling that produced this registration.
+    pub tool_version: String,
+}
+
+/// A model row as stored in the registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredModel {
+    pub model_id: String,
+    pub manifest: ReadyManifest,
+    pub manifest_digest: String,
+    pub registered_at_unix_ms: u64,
+}
+
+/// Fail-closed registration errors; each maps to a registry code.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RegistrationError {
+    /// The manifest is incomplete, internally inconsistent, or carries a
+    /// path/ID that could escape the models root (RT-MOD-011, SEC-007).
+    #[error("manifest rejected: {detail}")]
+    ManifestInvalid { detail: String },
+    /// A manifest file is not present in the staged directory (RT-MOD-005).
+    #[error("manifest file absent from staged directory: {detail}")]
+    FileAbsent { detail: String },
+    /// A staged file's SHA-256 or size does not match the manifest
+    /// (RT-MOD-005). Never repaired in place; re-acquire instead.
+    #[error("digest verification failed: {detail}")]
+    DigestMismatch { detail: String },
+    /// The model ID is already `READY` with a different manifest.
+    #[error("model {model_id} is already registered with a different manifest")]
+    Conflict { model_id: String },
+    /// A storage failure (filesystem or SQLite) aborted the commit.
+    #[error("registration storage failure: {detail}")]
+    Io { detail: String },
+}
+
+impl RegistrationError {
+    /// The stable registry code for this error (design §5.1).
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            RegistrationError::ManifestInvalid { .. } => {
+                ErrorCode(codes::OKK_MDL_REG_MANIFEST_INVALID)
+            }
+            RegistrationError::FileAbsent { .. } => ErrorCode(codes::OKK_MDL_REG_FILE_ABSENT),
+            RegistrationError::DigestMismatch { .. } => {
+                ErrorCode(codes::OKK_MDL_REG_DIGEST_MISMATCH)
+            }
+            RegistrationError::Conflict { .. } => ErrorCode(codes::OKK_MDL_REG_CONFLICT),
+            RegistrationError::Io { .. } => ErrorCode(codes::OKK_MDL_REG_IO),
+        }
+    }
+}
+
+/// Canonical-JSON SHA-256 of a manifest; the registry identity digest.
+pub fn manifest_digest(manifest: &ReadyManifest) -> Result<String, RegistrationError> {
+    let text = serde_json::to_string(manifest).map_err(|e| RegistrationError::Io {
+        detail: format!("manifest is not serializable: {e}"),
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_hex_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Validates a manifest's shape, completeness, and path safety (RT-MOD-011,
+/// SEC-007). Registration never trusts an unvalidated manifest.
+pub fn validate_manifest(manifest: &ReadyManifest) -> Result<(), RegistrationError> {
+    let invalid = |detail: String| RegistrationError::ManifestInvalid { detail };
+
+    if manifest.model_id.is_empty() || manifest.model_id.len() > MODEL_ID_MAX_LEN {
+        return Err(invalid(format!(
+            "model_id must be 1..{MODEL_ID_MAX_LEN} characters"
+        )));
+    }
+    if !manifest
+        .model_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+    {
+        return Err(invalid(
+            "model_id may only contain [A-Za-z0-9._-]; path separators and spaces are refused"
+                .to_string(),
+        ));
+    }
+    if manifest.model_id.starts_with('.') || manifest.model_id.contains("..") {
+        return Err(invalid(
+            "model_id may not start with '.' or contain '..'".to_string(),
+        ));
+    }
+    if manifest.source_url.is_empty() {
+        return Err(invalid("source_url is required".to_string()));
+    }
+    if manifest.immutable_revision.is_empty() {
+        return Err(invalid(
+            "immutable_revision is required (RT-MOD-001)".to_string(),
+        ));
+    }
+    if manifest.files.is_empty() {
+        return Err(invalid("at least one file is required".to_string()));
+    }
+    let mut seen_paths = BTreeSet::new();
+    for file in &manifest.files {
+        let path = &file.relative_path;
+        if path.is_empty() {
+            return Err(invalid("file entries need a relative_path".to_string()));
+        }
+        if path.starts_with('/')
+            || path.starts_with('\\')
+            || path.contains('\\')
+            || path.split('/').any(|part| part == ".." || part.is_empty())
+            || path.contains(':')
+        {
+            return Err(invalid(format!(
+                "file path '{path}' must be a relative '/'-separated path without '..' or drives"
+            )));
+        }
+        if !seen_paths.insert(path.clone()) {
+            return Err(invalid(format!("duplicate file entry '{path}'")));
+        }
+        if !is_hex_digest(&file.sha256) {
+            return Err(invalid(format!(
+                "file '{path}' carries a non-SHA-256 digest '{}'",
+                file.sha256
+            )));
+        }
+    }
+    if manifest.format.is_empty() {
+        return Err(invalid("format is required".to_string()));
+    }
+    if manifest.tokenizer_identity.is_empty() {
+        return Err(invalid(
+            "tokenizer_identity is required (RT-MOD-011)".to_string(),
+        ));
+    }
+    if manifest.chat_template_identity.is_empty() {
+        return Err(invalid(
+            "chat_template_identity is required (RT-MOD-011)".to_string(),
+        ));
+    }
+    if manifest.license_metadata.is_empty() {
+        return Err(invalid(
+            "license_metadata is required (RT-MOD-002/011)".to_string(),
+        ));
+    }
+    if manifest.tool_version.is_empty() {
+        return Err(invalid("tool_version is required (RT-MOD-011)".to_string()));
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<(String, u64), RegistrationError> {
+    let mut file = fs::File::open(path).map_err(|e| RegistrationError::Io {
+        detail: format!("cannot open {}: {e}", path.display()),
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buffer).map_err(|e| RegistrationError::Io {
+            detail: format!("failed to read {}: {e}", path.display()),
+        })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        total += read as u64;
+    }
+    Ok((format!("{:x}", hasher.finalize()), total))
+}
+
+/// SQLite-backed model registry holding exactly the `READY` manifests
+/// (design §3.1 `registry`). Any model absent from this store is not
+/// registered, whatever the filesystem happens to hold.
+pub struct ModelRegistry {
+    connection: Connection,
+}
+
+impl ModelRegistry {
+    /// Opens (creating the schema if needed) the registry at `path`.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, RegistrationError> {
+        let connection = Connection::open(path).map_err(|e| RegistrationError::Io {
+            detail: format!("cannot open registry database: {e}"),
+        })?;
+        Self::initialize(connection)
+    }
+
+    /// In-memory registry for tests and dry evaluation.
+    pub fn open_in_memory() -> Self {
+        Self::initialize(Connection::open_in_memory().expect("in-memory database"))
+            .expect("in-memory schema always initializes")
+    }
+
+    fn initialize(connection: Connection) -> Result<Self, RegistrationError> {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS models (
+                    model_id TEXT PRIMARY KEY,
+                    manifest_json TEXT NOT NULL,
+                    manifest_digest TEXT NOT NULL,
+                    registered_at_unix_ms INTEGER NOT NULL
+                );",
+            )
+            .map_err(|e| RegistrationError::Io {
+                detail: format!("cannot initialize registry schema: {e}"),
+            })?;
+        Ok(Self { connection })
+    }
+
+    /// The stored row for `model_id`, if any.
+    pub fn get(&self, model_id: &str) -> Result<Option<RegisteredModel>, RegistrationError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT manifest_json, manifest_digest, registered_at_unix_ms \
+                 FROM models WHERE model_id = ?1",
+            )
+            .map_err(Self::statement_error)?;
+        let mut rows = statement
+            .query_map([model_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(Self::statement_error)?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        let (json, digest, registered_at) = row.map_err(Self::statement_error)?;
+        let manifest: ReadyManifest =
+            serde_json::from_str(&json).map_err(|e| RegistrationError::Io {
+                detail: format!("stored manifest for {model_id} is unreadable: {e}"),
+            })?;
+        Ok(Some(RegisteredModel {
+            model_id: model_id.to_string(),
+            manifest,
+            manifest_digest: digest,
+            registered_at_unix_ms: registered_at.max(0) as u64,
+        }))
+    }
+
+    /// All registered models, ordered by model ID.
+    pub fn list(&self) -> Result<Vec<RegisteredModel>, RegistrationError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT model_id, manifest_json, manifest_digest, registered_at_unix_ms \
+                 FROM models ORDER BY model_id",
+            )
+            .map_err(Self::statement_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(Self::statement_error)?;
+        let mut models = Vec::new();
+        for row in rows {
+            let (model_id, json, digest, registered_at) = row.map_err(Self::statement_error)?;
+            let manifest: ReadyManifest =
+                serde_json::from_str(&json).map_err(|e| RegistrationError::Io {
+                    detail: format!("stored manifest for {model_id} is unreadable: {e}"),
+                })?;
+            models.push(RegisteredModel {
+                model_id,
+                manifest,
+                manifest_digest: digest,
+                registered_at_unix_ms: registered_at.max(0) as u64,
+            });
+        }
+        Ok(models)
+    }
+
+    /// VERIFY + REGISTER (design §8 steps 4–5, RT-MOD-005/006/011, AC-011).
+    ///
+    /// 1. Validates the manifest (fail-closed).
+    /// 2. Copies every file from `staged_dir` into an invisible
+    ///    `.tmp-*` directory under `models_root`.
+    /// 3. VERIFY: hashes each copied file and compares size + SHA-256
+    ///    against the manifest.
+    /// 4. REGISTER: one SQLite transaction inserts the `READY` row while a
+    ///    directory rename moves the prepared files into place; either
+    ///    failure rolls the transaction back and removes the temp
+    ///    directory, so a crash before the commit never exposes a partial
+    ///    model.
+    ///
+    /// Re-registering the same manifest for the same ID is idempotent; the
+    /// same ID with different content is a [`RegistrationError::Conflict`].
+    pub fn register(
+        &self,
+        manifest: &ReadyManifest,
+        staged_dir: &Path,
+        models_root: &Path,
+    ) -> Result<RegisteredModel, RegistrationError> {
+        validate_manifest(manifest)?;
+        let digest = manifest_digest(manifest)?;
+
+        if let Some(existing) = self.get(&manifest.model_id)? {
+            if existing.manifest_digest == digest {
+                return Ok(existing);
+            }
+            return Err(RegistrationError::Conflict {
+                model_id: manifest.model_id.clone(),
+            });
+        }
+
+        fs::create_dir_all(models_root).map_err(|e| RegistrationError::Io {
+            detail: format!("cannot create models root {}: {e}", models_root.display()),
+        })?;
+        // The final directory must not exist: an unregistered directory
+        // squatting on the model ID is an inconsistent state, and some
+        // platforms let a rename silently land inside it. Refuse before any
+        // bytes are copied (fail closed, AC-011).
+        let final_dir = models_root.join(&manifest.model_id);
+        if final_dir.exists() {
+            return Err(RegistrationError::Io {
+                detail: format!(
+                    "target {} already exists but {} is not registered",
+                    final_dir.display(),
+                    manifest.model_id
+                ),
+            });
+        }
+        let temp_dir = models_root.join(format!(".tmp-{}-{}", manifest.model_id, now_unix_ms()));
+        fs::create_dir_all(&temp_dir).map_err(|e| RegistrationError::Io {
+            detail: format!("cannot create temp dir {}: {e}", temp_dir.display()),
+        })?;
+
+        let result = self
+            .copy_and_verify(manifest, staged_dir, &temp_dir)
+            .and_then(|()| self.commit(manifest, &digest, &temp_dir, models_root));
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&temp_dir);
+        }
+        result
+    }
+
+    /// Copies the staged files into the temp dir, then re-hashes every copy
+    /// against the manifest (VERIFY over the bytes that will be committed).
+    fn copy_and_verify(
+        &self,
+        manifest: &ReadyManifest,
+        staged_dir: &Path,
+        temp_dir: &Path,
+    ) -> Result<(), RegistrationError> {
+        for file in &manifest.files {
+            let source = staged_dir.join(&file.relative_path);
+            let target = temp_dir.join(&file.relative_path);
+            if !source.is_file() {
+                return Err(RegistrationError::FileAbsent {
+                    detail: format!("{} (expected {} bytes)", file.relative_path, file.bytes),
+                });
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| RegistrationError::Io {
+                    detail: format!("cannot create {}: {e}", parent.display()),
+                })?;
+            }
+            fs::copy(&source, &target).map_err(|e| RegistrationError::Io {
+                detail: format!(
+                    "cannot copy {} into {}: {e}",
+                    source.display(),
+                    target.display()
+                ),
+            })?;
+            let (actual_digest, actual_bytes) = sha256_file(&target)?;
+            if actual_bytes != file.bytes || actual_digest != file.sha256 {
+                return Err(RegistrationError::DigestMismatch {
+                    detail: format!(
+                        "{}: staged content is {actual_bytes} bytes hashing to {actual_digest}, \
+                         manifest expects {} bytes hashing to {}",
+                        file.relative_path, file.bytes, file.sha256
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// REGISTER: SQLite transaction + directory rename as one commit point.
+    fn commit(
+        &self,
+        manifest: &ReadyManifest,
+        digest: &str,
+        temp_dir: &Path,
+        models_root: &Path,
+    ) -> Result<RegisteredModel, RegistrationError> {
+        let registered_at = now_unix_ms();
+        let manifest_json = serde_json::to_string(manifest).map_err(|e| RegistrationError::Io {
+            detail: format!("manifest is not serializable: {e}"),
+        })?;
+        let final_dir = models_root.join(&manifest.model_id);
+
+        self.connection
+            .execute("BEGIN IMMEDIATE", [])
+            .map_err(Self::statement_error)?;
+        let insert = self.connection.execute(
+            "INSERT INTO models (model_id, manifest_json, manifest_digest, \
+             registered_at_unix_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                manifest.model_id,
+                manifest_json,
+                digest,
+                registered_at as i64
+            ],
+        );
+        if let Err(err) = insert {
+            let _ = self.connection.execute("ROLLBACK", []);
+            return Err(RegistrationError::Io {
+                detail: format!("cannot insert registry row: {err}"),
+            });
+        }
+        // The rename is inside the transaction: a failure rolls the row back,
+        // and a crash after COMMIT can only follow a completed rename, so a
+        // READY row never points at a missing directory created by this call.
+        if let Err(err) = fs::rename(temp_dir, &final_dir) {
+            let _ = self.connection.execute("ROLLBACK", []);
+            return Err(RegistrationError::Io {
+                detail: format!(
+                    "cannot move prepared files into {} (is the target occupied?): {err}",
+                    final_dir.display()
+                ),
+            });
+        }
+        self.connection
+            .execute("COMMIT", [])
+            .map_err(|e| RegistrationError::Io {
+                detail: format!("cannot commit registration: {e}"),
+            })?;
+        Ok(RegisteredModel {
+            model_id: manifest.model_id.clone(),
+            manifest: manifest.clone(),
+            manifest_digest: digest.to_string(),
+            registered_at_unix_ms: registered_at,
+        })
+    }
+
+    /// Removes `.tmp-*` directories under `models_root` whose last-modified
+    /// time is older than `max_age_secs` (the age-limited cleanup half of
+    /// the invisible-commit design). Returns the removed directory names.
+    pub fn sweep_temp(&self, models_root: &Path, now_ms: u64, max_age_secs: u64) -> Vec<String> {
+        let mut removed = Vec::new();
+        let entries = match fs::read_dir(models_root) {
+            Ok(entries) => entries,
+            Err(_) => return removed,
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with(".tmp-") {
+                continue;
+            }
+            let path = entry.path();
+            let age_exceeded = fs::metadata(&path).map_or(true, |metadata| {
+                metadata
+                    .modified()
+                    .map(|modified| {
+                        let modified_ms = modified
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        now_ms.saturating_sub(modified_ms) > max_age_secs.saturating_mul(1000)
+                    })
+                    .unwrap_or(true)
+            });
+            if age_exceeded && fs::remove_dir_all(&path).is_ok() {
+                removed.push(name);
+            }
+        }
+        removed
+    }
+
+    fn statement_error(err: rusqlite::Error) -> RegistrationError {
+        RegistrationError::Io {
+            detail: format!("registry query failed: {err}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_digest_is_stable_and_order_sensitive() {
+        let manifest = test_manifest("m1");
+        let digest = manifest_digest(&manifest).unwrap();
+        assert_eq!(digest, manifest_digest(&manifest).unwrap());
+        let mut reordered = manifest.clone();
+        reordered.files.reverse();
+        assert_ne!(digest, manifest_digest(&reordered).unwrap());
+    }
+
+    fn test_manifest(model_id: &str) -> ReadyManifest {
+        ReadyManifest {
+            model_id: model_id.to_string(),
+            source_url: format!("hf:org/{model_id}@abc123"),
+            immutable_revision: "abc123".to_string(),
+            files: vec![
+                ManifestFile {
+                    relative_path: "model.gguf".to_string(),
+                    sha256: "a".repeat(64),
+                    bytes: 10,
+                },
+                ManifestFile {
+                    relative_path: "tokenizer.json".to_string(),
+                    sha256: "b".repeat(64),
+                    bytes: 20,
+                },
+            ],
+            format: "gguf".to_string(),
+            quantization: Some("Q4_K_M".to_string()),
+            tokenizer_identity: "tok-v1".to_string(),
+            chat_template_identity: "tpl-v1".to_string(),
+            license_metadata: "MIT".to_string(),
+            acquired_at_unix_ms: 1_700_000_000_000,
+            tool_version: "0.0.0".to_string(),
+        }
+    }
+
+    #[test]
+    fn validate_rejects_path_and_identity_violations() {
+        let mut manifest = test_manifest("good-id");
+        assert!(validate_manifest(&manifest).is_ok());
+
+        for bad_id in ["", "with space", "../escape", ".hidden", "a/b"] {
+            manifest.model_id = bad_id.to_string();
+            assert!(
+                validate_manifest(&manifest).is_err(),
+                "id '{bad_id}' must be rejected"
+            );
+        }
+        manifest.model_id = "good-id".to_string();
+
+        for bad_path in ["../x", "/abs/x", "a/../b", "C:/x", "a//b", ""] {
+            manifest.files[0].relative_path = bad_path.to_string();
+            assert!(
+                validate_manifest(&manifest).is_err(),
+                "path '{bad_path}' must be rejected"
+            );
+        }
+        manifest.files[0].relative_path = "model.gguf".to_string();
+
+        manifest.files[0].sha256 = "A".repeat(64); // uppercase not canonical
+        assert!(validate_manifest(&manifest).is_err());
+        manifest.files[0].sha256 = "a".repeat(63);
+        assert!(validate_manifest(&manifest).is_err());
+        manifest.files[0].sha256 = "a".repeat(64);
+
+        manifest.tokenizer_identity = String::new();
+        assert!(validate_manifest(&manifest).is_err());
+        manifest.tokenizer_identity = "tok-v1".to_string();
+        manifest.files.clear();
+        assert!(validate_manifest(&manifest).is_err());
+    }
+}
