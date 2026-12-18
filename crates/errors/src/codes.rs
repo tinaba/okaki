@@ -33,6 +33,7 @@ pub const OKK_TKN_MERGE_DEPENDENT: &str = "OKK-TKN-MERGE-DEPENDENT";
 pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
+pub const OKK_SRV_WAIT_TIMEOUT: &str = "OKK-SRV-WAIT-TIMEOUT";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -64,6 +65,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_UNSUPPORTED,
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
+    OKK_SRV_WAIT_TIMEOUT,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -347,5 +349,15 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0022",
         http: 422,
         runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-WAIT-TIMEOUT",
+        severity: "error",
+        component: "SRV",
+        explanation: "A queued request waited longer than the configured queue-wait timeout without reaching a batch slot and was dropped from the queue.",
+        remediation: "Treat as a structured timeout response; the client may retry. Sustained timeouts mean the queue is chronically over capacity: check concurrency and the documented queue bound, or reduce offered load.",
+        kb: "OKK-KB-0030",
+        http: 408,
+        runbook: "docs/runbooks/queue-wait-timeout.md",
     },
 ];
