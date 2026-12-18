@@ -33,6 +33,8 @@ pub const OKK_TKN_MERGE_DEPENDENT: &str = "OKK-TKN-MERGE-DEPENDENT";
 pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
+pub const OKK_MDL_SRCREF_INVALID: &str = "OKK-MDL-SRCREF-INVALID";
+pub const OKK_MDL_REVISION_UNRESOLVED: &str = "OKK-MDL-REVISION-UNRESOLVED";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -64,6 +66,8 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_UNSUPPORTED,
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
+    OKK_MDL_SRCREF_INVALID,
+    OKK_MDL_REVISION_UNRESOLVED,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -347,5 +351,25 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0022",
         http: 422,
         runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-SRCREF-INVALID",
+        severity: "error",
+        component: "MDL",
+        explanation: "A model source reference does not match the §5.4 grammar: an unknown scheme, an `hf:` reference without its mandatory `@<revision>` or with a malformed repo/revision, a non-`https://` url, or a url without a canonical 64-hex `#<sha256>` fragment.",
+        remediation: "Re-state the reference in one of the three accepted forms (`hf:<owner>/<name>@<revision>`, `url:<https-url>#<sha256>`, `local:<path>`); a url reference is always content-pinned and an `hf:` reference always carries a revision (RT-MOD-001).",
+        kb: "OKK-KB-0031",
+        http: 400,
+        runbook: "docs/runbooks/model-source-ref-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REVISION-UNRESOLVED",
+        severity: "error",
+        component: "MDL",
+        explanation: "A mutable `hf` revision (branch or tag) could not be pinned to an immutable commit SHA before download: the revision does not exist, the repository is gated without an acceptable credential, or the resolver answered with something that is not a full commit SHA.",
+        remediation: "Check the revision name against the repository on huggingface.co, complete any required credential via the gated-model acceptance flow, and retry; okaki never downloads a mutable name — the pin is mandatory (RT-MOD-001).",
+        kb: "OKK-KB-0032",
+        http: 409,
+        runbook: "docs/runbooks/model-source-ref-rejected.md",
     },
 ];

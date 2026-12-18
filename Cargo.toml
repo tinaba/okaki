@@ -11,6 +11,7 @@ members = [
     "crates/api-types",
     "crates/config",
     "crates/paths",
+    "crates/model-source",
     "crates/plan-digest",
     "crates/proto",
     "crates/supervisor",
