@@ -12,7 +12,6 @@ add_library(okaki_core STATIC
   src/mapped_file.cpp
   src/sha256.cpp
   src/weight_loader.cpp
-  src/kv_block_manager.cpp
   src/scheduler_queue.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
