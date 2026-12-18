@@ -225,6 +225,56 @@ errors:
     runbook: docs/runbooks/model-gguf-rejected.md
     requirement: "RT-MOD-*, SEC-006 (design §3.2)"
 
+  - code: OKK-MDL-REG-MANIFEST-INVALID
+    severity: error
+    component: MDL
+    explanation: "The Ready Manifest failed validation before registration: a required RT-MOD-011 field is missing or empty, the model ID or a file path is unsafe (path traversal, absolute path, duplicate), or a digest is not a lowercase SHA-256."
+    remediation: "Fail closed and do not register; fix the manifest at its source (re-run the acquisition pipeline inputs) and retry verification."
+    kb: OKK-KB-0040
+    http: 422
+    runbook: docs/runbooks/model-registration-rejected.md
+    requirement: "RT-MOD-011, AC-011 (design §8)"
+
+  - code: OKK-MDL-REG-FILE-ABSENT
+    severity: error
+    component: MDL
+    explanation: "A file listed in the Ready Manifest is absent from the staged directory, so the verify step cannot hash every declared file."
+    remediation: "Fail closed; re-stage the acquisition (see the staging runbook) and verify again. Never register from a partial file set."
+    kb: OKK-KB-0041
+    http: 404
+    runbook: docs/runbooks/model-registration-rejected.md
+    requirement: "RT-MOD-005, AC-011 (design §8)"
+
+  - code: OKK-MDL-REG-DIGEST-MISMATCH
+    severity: error
+    component: MDL
+    explanation: "A staged file's SHA-256 does not match its Ready Manifest entry, so the content is not bit-identical to what the manifest attests."
+    remediation: "Fail closed; discard the staged content, re-acquire from the verified source, and verify again. Mismatched content is never registered or repaired in place."
+    kb: OKK-KB-0042
+    http: 409
+    runbook: docs/runbooks/model-registration-rejected.md
+    requirement: "RT-MOD-005, AC-011 (design §8)"
+
+  - code: OKK-MDL-REG-CONFLICT
+    severity: error
+    component: MDL
+    explanation: "The model ID is already registered READY with a different manifest digest; the registry is immutable and one model ID maps to exactly one manifest."
+    remediation: "Use the already-registered manifest for inference; a different content revision needs a new model ID or a deliberate operator retirement of the existing registration."
+    kb: OKK-KB-0043
+    http: 409
+    runbook: docs/runbooks/model-registration-rejected.md
+    requirement: "RT-MOD-006 (design §8)"
+
+  - code: OKK-MDL-REG-IO
+    severity: error
+    component: MDL
+    explanation: "Registration input/output or registry-database failure: the registry row insert or the atomic directory commit failed and the transaction rolled back, so nothing was exposed READY."
+    remediation: "Fail closed; inspect disk space and registry-database state per the runbook, confirm no partial registration remains, then retry."
+    kb: OKK-KB-0044
+    http: 500
+    runbook: docs/runbooks/model-registration-rejected.md
+    requirement: "RT-MOD-006, AC-011 (design §8)"
+
   - code: OKK-SEC-0103
     severity: error
     component: SEC
@@ -305,6 +355,15 @@ errors:
     runbook: docs/runbooks/chat-template-rejected.md
     requirement: "TF-02, RT-ADM-002 (design §7.3)"
 
+  - code: OKK-SRV-WAIT-TIMEOUT
+    severity: error
+    component: SRV
+    explanation: "A queued request waited longer than the configured queue-wait timeout without reaching a batch slot and was dropped from the queue."
+    remediation: "Treat as a structured timeout response; the client may retry. Sustained timeouts mean the queue is chronically over capacity: check concurrency and the documented queue bound, or reduce offered load."
+    kb: OKK-KB-0030
+    http: 408
+    runbook: docs/runbooks/queue-wait-timeout.md
+    requirement: "RT-SRV-006, AC-010 (design §7.1)"
   - code: OKK-CRED-CONFIG-KEY
     severity: error
     component: CRED
