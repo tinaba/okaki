@@ -14,6 +14,7 @@ fails if any referenced runbook is missing, if a runbook is orphaned, or if an
 | [engine-start-failed.md](engine-start-failed.md) | `OKK-ENG-START-FAILED`, `OKK-BOOT-RACE` |
 | [engine-crash-hang.md](engine-crash-hang.md) | `OKK-ENG-CRASH`, `OKK-ENG-HANG` |
 | [queue-overload.md](queue-overload.md) | `OKK-SRV-OVERLOADED` |
+| [kv-cache-ownership.md](kv-cache-ownership.md) | `OKK-SRV-KV-OWNERSHIP` |
 | [model-gguf-rejected.md](model-gguf-rejected.md) | `OKK-MDL-GGUF-NOT-GGUF`, `OKK-MDL-GGUF-MALFORMED`, `OKK-MDL-GGUF-TOO-LARGE` |
 | [admission-dry-run-rejected.md](admission-dry-run-rejected.md) | `OKK-ADM-0002` |
 | [admission-history-storage.md](admission-history-storage.md) | `OKK-ADM-0003`, `OKK-ADM-0004` |

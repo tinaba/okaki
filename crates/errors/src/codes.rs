@@ -33,6 +33,7 @@ pub const OKK_TKN_MERGE_DEPENDENT: &str = "OKK-TKN-MERGE-DEPENDENT";
 pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
+pub const OKK_SRV_KV_OWNERSHIP: &str = "OKK-SRV-KV-OWNERSHIP";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -64,6 +65,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_UNSUPPORTED,
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
+    OKK_SRV_KV_OWNERSHIP,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -347,5 +349,15 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0022",
         http: 422,
         runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-KV-OWNERSHIP",
+        severity: "fatal",
+        component: "SRV",
+        explanation: "The paged KV-cache block manager found a block whose recorded owner disagrees with the slot that holds it, or whose free state contradicts the pool accounting.",
+        remediation: "The cache state is no longer trustworthy: refuse new work, drain or terminate active slots, and let the supervisor restart the engine; export a diagnostic bundle with the audit report.",
+        kb: "OKK-KB-0029",
+        http: 500,
+        runbook: "docs/runbooks/kv-cache-ownership.md",
     },
 ];

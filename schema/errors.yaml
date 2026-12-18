@@ -304,3 +304,13 @@ errors:
     http: 422
     runbook: docs/runbooks/chat-template-rejected.md
     requirement: "TF-02, RT-ADM-002 (design §7.3)"
+
+  - code: OKK-SRV-KV-OWNERSHIP
+    severity: fatal
+    component: SRV
+    explanation: "The paged KV-cache block manager found a block whose recorded owner disagrees with the slot that holds it, or whose free state contradicts the pool accounting."
+    remediation: "The cache state is no longer trustworthy: refuse new work, drain or terminate active slots, and let the supervisor restart the engine; export a diagnostic bundle with the audit report."
+    kb: OKK-KB-0029
+    http: 500
+    runbook: docs/runbooks/kv-cache-ownership.md
+    requirement: "RT-SRV-002/009, NFR-R-005 (design §7.1, §10.3)"

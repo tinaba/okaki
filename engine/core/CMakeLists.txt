@@ -11,7 +11,8 @@ add_library(okaki_core STATIC
   src/chat_template_render.cpp
   src/mapped_file.cpp
   src/sha256.cpp
-  src/weight_loader.cpp)
+  src/weight_loader.cpp
+  src/kv_block_manager.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
 target_compile_features(okaki_core PUBLIC cxx_std_20)
@@ -81,6 +82,10 @@ add_test(NAME sha256_test COMMAND sha256_test)
 add_executable(weight_loader_test tests/weight_loader_test.cpp)
 target_link_libraries(weight_loader_test PRIVATE okaki_core okaki_test_backends okaki_test_support)
 add_test(NAME weight_loader_test COMMAND weight_loader_test)
+
+add_executable(kv_block_manager_test tests/kv_block_manager_test.cpp)
+target_link_libraries(kv_block_manager_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME kv_block_manager_test COMMAND kv_block_manager_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
