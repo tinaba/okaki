@@ -1245,7 +1245,15 @@ async fn admin_model_gate_acceptance(
 
 /// The operator input for one PRECHECK evaluation (PR-058). Mirrors the
 /// precheck crate's request; the optional `acceptance_id` names a previously
-/// audited acceptance that PRECHECK verifies in the model store.
+/// audited acceptance that PRECHECK verifies in the model store. The body
+/// parses into this concrete schema only — no polymorphic or trait-object
+/// serde target — and the route is size-bounded by `DefaultBodyLimit`
+/// (`MAX_ADM_APPLY_BODY_BYTES`); `PrecheckRequest` carries
+/// `deny_unknown_fields`, so the nested schema stays closed. The wrapper
+/// itself cannot carry `deny_unknown_fields` because `flatten` collects
+/// unrecognized keys into a catch-all map; that residual map accepts only
+/// plain JSON values and is dropped after parsing (CodeQL
+/// `rust/unsafe-deserialization` hardening).
 #[derive(Deserialize)]
 struct PrecheckBody {
     #[serde(flatten)]
@@ -2660,6 +2668,26 @@ mod tests {
         let (router, _audit, _models) = model_test_router();
         let (status, payload) =
             post_models(router, "/admin/v1/models/precheck", serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["code"], "OKK-CPV-0001");
+    }
+
+    #[tokio::test]
+    async fn precheck_rejects_unknown_nested_fields_in_the_request_body() {
+        let (router, _audit, _models) = model_test_router();
+        // Unknown top-level keys are absorbed by the `flatten` catch-all map
+        // and dropped before the schema is used; the request still parses.
+        let mut body = precheck_body();
+        body["unexpected_field"] = serde_json::json!("value");
+        let (status, _payload) =
+            post_models(router.clone(), "/admin/v1/models/precheck", body).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Unknown keys alongside a malformed nested field must fail closed.
+        let mut nested = precheck_body();
+        nested["source_ref"] = serde_json::json!({ "inner": "hf:owner/model@main" });
+        nested["unexpected_nested"] = serde_json::json!("value");
+        let (status, payload) = post_models(router, "/admin/v1/models/precheck", nested).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(payload["code"], "OKK-CPV-0001");
     }

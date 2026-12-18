@@ -32,6 +32,7 @@ pub const SUPPORTED_FORMAT: &str = "gguf";
 /// declared metadata from RESOLVE — nothing here is measured at PRECHECK
 /// time, which keeps the gate deterministic and offline.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrecheckRequest {
     /// The pinned source reference the acquisition will use (design §5.4).
     pub source_ref: String,
