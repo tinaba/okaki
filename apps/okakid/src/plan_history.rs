@@ -50,6 +50,28 @@ pub struct PlanRecord {
     pub plan_json: String,
 }
 
+/// The single applied admission (PR-033, RT-ADM-004..007): the durable
+/// proof that admission succeeded and that a model load is permitted (the
+/// RT-ADM-006 gate). The control plane runs one active model instance, so
+/// at most one admission is applied at a time; applying another plan (or
+/// failing revalidation of the applied plan) invalidates the previous one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppliedAdmission {
+    pub plan_id: String,
+    pub applied_at: String,
+    pub model_id: String,
+    pub model_revision: String,
+    pub plan_digest: String,
+    pub execution_class: String,
+    pub backend: String,
+    /// GPU offload layer count at apply time (RT-ADM-007 invalidation key).
+    pub gpu_layers: i64,
+    /// Invalidation keys of RT-ADM-007: slots, context limit, KV format.
+    pub slots: i64,
+    pub context_limit_tokens: i64,
+    pub kv_format: String,
+}
+
 /// Maximum number of plans retained in the history (design §6.2: the plan
 /// history is an audit aid, not an archive). Recording prunes the oldest
 /// plans beyond this cap in the same transaction, so an unbounded local
@@ -125,6 +147,20 @@ impl PlanHistoryStore {
                 kb_id TEXT NOT NULL,
                 PRIMARY KEY (plan_id, idx)
             );
+            CREATE TABLE IF NOT EXISTS applied_admissions (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                plan_id TEXT NOT NULL,
+                applied_at TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                model_revision TEXT NOT NULL,
+                plan_digest TEXT NOT NULL,
+                execution_class TEXT NOT NULL,
+                backend TEXT NOT NULL,
+                gpu_layers INTEGER NOT NULL,
+                slots INTEGER NOT NULL,
+                context_limit_tokens INTEGER NOT NULL,
+                kv_format TEXT NOT NULL
+            );
             "#,
             )
             .map_err(|e| storage_error("failed to create plan-history schema", e))?;
@@ -186,9 +222,20 @@ impl PlanHistoryStore {
     /// Bounded retention: drop the oldest plans beyond [`MAX_PLANS_RETAINED`]
     /// together with their advisories, so the history cannot grow without
     /// limit. Runs inside the recording transaction.
+    ///
+    /// The plan referenced by the applied admission is exempt: pruning it
+    /// would leave the live RT-ADM-006 load gate pointing at a 404 plan
+    /// record (PR review). Eviction therefore walks the oldest *non-active*
+    /// plans first; the active gate plan is only evicted after it is
+    /// superseded or invalidated.
     fn prune_oldest(tx: &rusqlite::Transaction) -> Result<(), OkakiError> {
         let total: i64 = tx
-            .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM plans \
+                 WHERE plan_id NOT IN (SELECT plan_id FROM applied_admissions)",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|e| storage_error("failed to count plans", e))?;
         // Note: `saturating_sub` clamps at `i64::MIN`, not at zero, and a
         // negative SQLite `LIMIT` means *unlimited* — compare explicitly.
@@ -202,17 +249,108 @@ impl PlanHistoryStore {
         }
         tx.execute(
             "DELETE FROM advisories WHERE plan_id IN ( \
-                 SELECT plan_id FROM plans ORDER BY rowid LIMIT ?1)",
+                 SELECT plan_id FROM plans \
+                 WHERE plan_id NOT IN (SELECT plan_id FROM applied_admissions) \
+                 ORDER BY rowid LIMIT ?1)",
             params![excess],
         )
         .map_err(|e| storage_error("failed to prune advisories", e))?;
         tx.execute(
             "DELETE FROM plans WHERE plan_id IN ( \
-                 SELECT plan_id FROM plans ORDER BY rowid LIMIT ?1)",
+                 SELECT plan_id FROM plans \
+                 WHERE plan_id NOT IN (SELECT plan_id FROM applied_admissions) \
+                 ORDER BY rowid LIMIT ?1)",
             params![excess],
         )
         .map_err(|e| storage_error("failed to prune plans", e))?;
         Ok(())
+    }
+
+    /// Records the applied admission (PR-033), atomically replacing the
+    /// single active gate row. Returns the previously applied admission when
+    /// one existed: that admission is thereby invalidated (RT-ADM-007 — one
+    /// active model instance, so a new apply supersedes the old admission).
+    /// Fail-closed as `OKK-ADM-0003`: an admission that cannot be persisted
+    /// is never reported as applied.
+    pub fn record_applied(
+        &self,
+        admission: &AppliedAdmission,
+    ) -> Result<Option<AppliedAdmission>, OkakiError> {
+        let previous = self.get_applied()?;
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|e| storage_error("failed to begin apply transaction", e))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO applied_admissions (id, plan_id, applied_at, model_id, \
+             model_revision, plan_digest, execution_class, backend, gpu_layers, slots, \
+             context_limit_tokens, kv_format) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                admission.plan_id,
+                admission.applied_at,
+                admission.model_id,
+                admission.model_revision,
+                admission.plan_digest,
+                admission.execution_class,
+                admission.backend,
+                admission.gpu_layers,
+                admission.slots,
+                admission.context_limit_tokens,
+                admission.kv_format,
+            ],
+        )
+        .map_err(|e| storage_error("failed to record applied admission", e))?;
+        tx.commit()
+            .map_err(|e| storage_error("failed to commit applied admission", e))?;
+        Ok(previous)
+    }
+
+    /// The currently applied admission, if any (RT-ADM-006 gate read).
+    pub fn get_applied(&self) -> Result<Option<AppliedAdmission>, OkakiError> {
+        match self.connection.query_row(
+            "SELECT plan_id, applied_at, model_id, model_revision, plan_digest, \
+                 execution_class, backend, gpu_layers, slots, context_limit_tokens, \
+                 kv_format FROM applied_admissions WHERE id = 1",
+            [],
+            |row| {
+                Ok(AppliedAdmission {
+                    plan_id: row.get(0)?,
+                    applied_at: row.get(1)?,
+                    model_id: row.get(2)?,
+                    model_revision: row.get(3)?,
+                    plan_digest: row.get(4)?,
+                    execution_class: row.get(5)?,
+                    backend: row.get(6)?,
+                    gpu_layers: row.get(7)?,
+                    slots: row.get(8)?,
+                    context_limit_tokens: row.get(9)?,
+                    kv_format: row.get(10)?,
+                })
+            },
+        ) {
+            Ok(admission) => Ok(Some(admission)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(storage_error("failed to read applied admission", e)),
+        }
+    }
+
+    /// Invalidates the applied admission when it references `plan_id`
+    /// (RT-ADM-007: revalidation failure of the applied plan clears the
+    /// load gate). Returns the removed admission, or `None` when a different
+    /// admission is applied or none is.
+    pub fn invalidate_applied(
+        &self,
+        plan_id: &str,
+    ) -> Result<Option<AppliedAdmission>, OkakiError> {
+        let current = self.get_applied()?;
+        if !current.as_ref().is_some_and(|a| a.plan_id == plan_id) {
+            return Ok(None);
+        }
+        self.connection
+            .execute("DELETE FROM applied_admissions WHERE id = 1", [])
+            .map_err(|e| storage_error("failed to invalidate applied admission", e))?;
+        Ok(current)
     }
 
     /// Recorded plans, newest first (insertion order).
@@ -365,6 +503,49 @@ mod tests {
             )
             .unwrap();
         assert_eq!(oldest, "plan-00005");
+        tx.commit().unwrap();
+    }
+
+    /// The plan referenced by the applied admission survives pruning even
+    /// when it is the oldest plan (PR review: pruning the active gate plan
+    /// would make apply's own revalidation 404 while the gate stays live).
+    #[test]
+    fn pruning_exempts_the_applied_admission_plan() {
+        let store = PlanHistoryStore::open_in_memory();
+        let tx = store.connection.unchecked_transaction().unwrap();
+        for i in 0..(MAX_PLANS_RETAINED + 5) {
+            tx.execute(
+                "INSERT INTO plans (plan_id, created_at, model_id, model_revision, \
+                 execution_class, backend, limiting_resource, plan_digest, plan_json) \
+                 VALUES (?1, 't', 'm', 'r', 'c', 'b', NULL, 'd', '{}')",
+                params![format!("plan-{i:05}")],
+            )
+            .unwrap();
+        }
+        // The oldest plan is the live admission gate.
+        tx.execute(
+            "INSERT INTO applied_admissions (id, plan_id, applied_at, model_id, \
+             model_revision, plan_digest, execution_class, backend, gpu_layers, \
+             slots, context_limit_tokens, kv_format) \
+             VALUES (1, 'plan-00000', 't', 'm', 'r', 'd', 'c', 'b', 0, 1, 4096, 'q4_0')",
+            [],
+        )
+        .unwrap();
+        PlanHistoryStore::prune_oldest(&tx).unwrap();
+        let survives: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM plans WHERE plan_id = 'plan-00000'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(survives, 1, "the applied plan must not be pruned");
+        // Retention is still enforced over the non-active plans: cap plans
+        // remain in total (1024 non-active + 1 exempt active).
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM plans", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, MAX_PLANS_RETAINED + 1);
         tx.commit().unwrap();
     }
 
