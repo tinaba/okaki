@@ -563,6 +563,20 @@ fn bounded_digest_text(digest: &str) -> String {
     }
 }
 
+/// Caller-supplied plan id: recorded plan ids are UUIDv4 strings, so the
+/// apply body may only carry that exact shape. Anything else is withheld
+/// from audit entries with a fixed-length marker (CodeQL
+/// `rust/unsafe-deserialization` hardening: loopback callers must not be
+/// able to grow the audit table through arbitrary plan-id text either).
+fn bounded_plan_id_text(plan_id: &str) -> String {
+    const WITHHELD: &str = "<plan_id withheld: not a uuid>";
+    if uuid::Uuid::parse_str(plan_id).is_ok() {
+        plan_id.to_string()
+    } else {
+        WITHHELD.to_string()
+    }
+}
+
 /// Apply request body (PR-033): the recorded plan identity plus the fully
 /// observed revalidation inputs (design §6.2). `plan_digest` is the digest
 /// the caller observed at dry-run time; apply is confirmed by plan id *and*
@@ -622,7 +636,7 @@ async fn admin_admission_apply(
         let _ = audit.lock().unwrap().record(
             "operator",
             "admin.admission.apply",
-            plan_id,
+            &bounded_plan_id_text(plan_id),
             result,
             None,
             bounded.as_deref(),
@@ -1113,6 +1127,20 @@ mod tests {
         assert_eq!(
             bounded_digest_text("not a digest at all"),
             "<digest withheld: non-hex or oversized>"
+        );
+    }
+
+    #[test]
+    fn bounded_plan_id_text_keeps_only_uuids() {
+        let id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(bounded_plan_id_text(&id), id);
+        assert_eq!(
+            bounded_plan_id_text(&"x".repeat(512)),
+            "<plan_id withheld: not a uuid>"
+        );
+        assert_eq!(
+            bounded_plan_id_text("not-a-uuid"),
+            "<plan_id withheld: not a uuid>"
         );
     }
 
