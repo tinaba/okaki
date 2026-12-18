@@ -61,6 +61,31 @@ using okaki::kernels::softmax;
   std::exit(2);
 }
 
+// clang-tidy performance-inefficient-string-concatenation: build the die
+// message by appending instead of chaining temporary strings. The prefix
+// carries the process tag; call sites pass only their own text.
+class Diag {
+ public:
+  explicit Diag(std::string prefix) : text_(std::move(prefix)) {}
+  template <typename T>
+  Diag& operator<<(const T& part) {
+    text_.append(std::to_string(part));
+    return *this;
+  }
+  Diag& operator<<(const std::string& part) {
+    text_.append(part);
+    return *this;
+  }
+  Diag& operator<<(const char* part) {
+    text_.append(part);
+    return *this;
+  }
+  [[noreturn]] void Fail() const { Die(text_); }
+
+ private:
+  std::string text_;
+};
+
 std::vector<std::string> SplitWhitespace(const std::string& line) {
   std::vector<std::string> tokens;
   std::istringstream stream(line);
@@ -79,7 +104,12 @@ std::vector<double> ParseFloatList(const std::string& text, const std::string& w
     char* end = nullptr;
     const double value = std::strtod(token.c_str(), &end);
     if (end == token.c_str() || *end != '\0' || !std::isfinite(value)) {
-      Die(where + ": bad float token '" + token + "'");
+      Diag diag(where);
+      
+      diag << ": bad float token '";
+      diag << token;
+      diag << "'";
+      diag.Fail();
     }
     values.push_back(value);
   }
@@ -92,14 +122,24 @@ std::vector<unsigned char> ParseHexList(const std::string& text, const std::stri
   std::string token;
   while (stream >> token) {
     if (token.empty() || token.size() % 2 != 0) {
-      Die(where + ": bad hex token '" + token + "'");
+      Diag diag(where);
+      
+      diag << ": bad hex token '";
+      diag << token;
+      diag << "'";
+      diag.Fail();
     }
     for (std::size_t i = 0; i < token.size(); i += 2) {
       const std::string byte = token.substr(i, 2);
       char* end = nullptr;
       const unsigned long v = std::strtoul(byte.c_str(), &end, 16);
       if (end == byte.c_str() || *end != '\0' || v > 0xFFu) {
-        Die(where + ": bad hex byte '" + byte + "'");
+        Diag diag(where);
+        
+        diag << ": bad hex byte '";
+        diag << byte;
+        diag << "'";
+        diag.Fail();
       }
       bytes.push_back(static_cast<unsigned char>(v));
     }
@@ -113,10 +153,20 @@ std::map<std::string, std::string> ParseKeyTokens(const std::vector<std::string>
   for (const std::string& token : tokens) {
     const std::size_t eq = token.find('=');
     if (eq == std::string::npos || eq == 0 || eq + 1 >= token.size()) {
-      Die(where + ": bad KEY token '" + token + "'");
+      Diag diag(where);
+      
+      diag << ": bad KEY token '";
+      diag << token;
+      diag << "'";
+      diag.Fail();
     }
     if (keys.count(token.substr(0, eq)) != 0) {
-      Die(where + ": duplicate KEY '" + token.substr(0, eq) + "'");
+      Diag diag(where);
+      
+      diag << ": duplicate KEY '";
+      diag << token.substr(0, eq);
+      diag << "'";
+      diag.Fail();
     }
     keys.emplace(token.substr(0, eq), token.substr(eq + 1));
   }
@@ -140,7 +190,15 @@ std::string Where(const Case& c) { return c.path + ":" + std::to_string(c.line);
 std::string GetKey(const Case& c, const std::string& key) {
   const auto it = c.keys.find(key);
   if (it == c.keys.end()) {
-    Die(Where(c) + ": case " + c.op + " " + c.name + " missing KEY " + key);
+    Diag diag(Where(c));
+    
+    diag << ": case ";
+    diag << c.op;
+    diag << " ";
+    diag << c.name;
+    diag << " missing KEY ";
+    diag << key;
+    diag.Fail();
   }
   return it->second;
 }
@@ -150,7 +208,17 @@ std::size_t GetKeySize(const Case& c, const std::string& key) {
   char* end = nullptr;
   const unsigned long v = std::strtoul(raw.c_str(), &end, 10);
   if (end == raw.c_str() || *end != '\0') {
-    Die(Where(c) + ": case " + c.op + " " + c.name + " bad KEY " + key + "='" + raw + "'");
+    Diag diag(Where(c));
+    diag << ": case ";
+    diag << c.op;
+    diag << " ";
+    diag << c.name;
+    diag << " bad KEY ";
+    diag << key;
+    diag << "='";
+    diag << raw;
+    diag << "'";
+    diag.Fail();
   }
   return static_cast<std::size_t>(v);
 }
@@ -158,7 +226,14 @@ std::size_t GetKeySize(const Case& c, const std::string& key) {
 const std::vector<double>& GetInput(const Case& c, const std::string& name) {
   const auto it = c.inputs.find(name);
   if (it == c.inputs.end()) {
-    Die(Where(c) + ": case " + c.op + " " + c.name + " missing IN " + name);
+    Diag diag(Where(c));
+    diag << ": case ";
+    diag << c.op;
+    diag << " ";
+    diag << c.name;
+    diag << " missing IN ";
+    diag << name;
+    diag.Fail();
   }
   return it->second;
 }
@@ -166,7 +241,14 @@ const std::vector<double>& GetInput(const Case& c, const std::string& name) {
 const std::vector<double>& GetOutput(const Case& c, const std::string& name) {
   const auto it = c.outputs.find(name);
   if (it == c.outputs.end()) {
-    Die(Where(c) + ": case " + c.op + " " + c.name + " missing OUT " + name);
+    Diag diag(Where(c));
+    diag << ": case ";
+    diag << c.op;
+    diag << " ";
+    diag << c.name;
+    diag << " missing OUT ";
+    diag << name;
+    diag.Fail();
   }
   return it->second;
 }
@@ -174,7 +256,14 @@ const std::vector<double>& GetOutput(const Case& c, const std::string& name) {
 const std::vector<unsigned char>& GetBin(const Case& c, const std::string& name) {
   const auto it = c.bins.find(name);
   if (it == c.bins.end()) {
-    Die(Where(c) + ": case " + c.op + " " + c.name + " missing BIN " + name);
+    Diag diag(Where(c));
+    diag << ": case ";
+    diag << c.op;
+    diag << " ";
+    diag << c.name;
+    diag << " missing BIN ";
+    diag << name;
+    diag.Fail();
   }
   return it->second;
 }
@@ -182,7 +271,9 @@ const std::vector<unsigned char>& GetBin(const Case& c, const std::string& name)
 std::vector<Case> ParseFile(const std::filesystem::path& path) {
   std::ifstream stream(path);
   if (!stream) {
-    Die("cannot open " + path.string());
+    Diag diag("cannot open ");
+    diag << path.string();
+    diag.Fail();
   }
   std::vector<Case> cases;
   std::string line;
@@ -208,7 +299,10 @@ std::vector<Case> ParseFile(const std::filesystem::path& path) {
       current.line = line_no;
       const std::vector<std::string> tokens = SplitWhitespace(rest);
       if (tokens.size() < 3) {
-        Die(where + ": bad CASE line");
+        Diag diag(where);
+        
+        diag << ": bad CASE line";
+        diag.Fail();
       }
       current.op = tokens[0];
       current.name = tokens[1];
@@ -221,7 +315,10 @@ std::vector<Case> ParseFile(const std::filesystem::path& path) {
           current.tol = std::strtod(tol.c_str(), &end);
           if (end == tol.c_str() || *end != '\0' || !std::isfinite(current.tol) ||
               current.tol < 0.0) {
-            Die(where + ": bad tol");
+            Diag diag(where);
+            
+            diag << ": bad tol";
+            diag.Fail();
           }
           have_tol = true;
         } else {
@@ -229,50 +326,94 @@ std::vector<Case> ParseFile(const std::filesystem::path& path) {
         }
       }
       if (!have_tol) {
-        Die(where + ": CASE missing tol=");
+        Diag diag(where);
+        
+        diag << ": CASE missing tol=";
+        diag.Fail();
       }
       current.keys = ParseKeyTokens(key_tokens, where);
       have_case = true;
     } else if (!have_case) {
-      Die(where + ": directive outside CASE");
+      Diag diag(where);
+      
+      diag << ": directive outside CASE";
+      diag.Fail();
     } else if (keyword == "KEY") {
       for (const auto& [k, v] : ParseKeyTokens(SplitWhitespace(rest), where)) {
         if (current.keys.count(k) != 0) {
-          Die(where + ": duplicate KEY '" + k + "'");
+          Diag diag(where);
+          
+          diag << ": duplicate KEY '";
+          diag << k;
+          diag << "'";
+          diag.Fail();
         }
         current.keys.emplace(k, v);
       }
     } else if (keyword == "IN" || keyword == "OUT") {
       const std::size_t eq = rest.find('=');
       if (eq == std::string::npos) {
-        Die(where + ": bad " + keyword + " line");
+        Diag diag(where);
+        
+        diag << ": bad ";
+        diag << keyword;
+        diag << " line";
+        diag.Fail();
       }
       auto& target = keyword == "IN" ? current.inputs : current.outputs;
       std::vector<std::string> head = SplitWhitespace(rest.substr(0, eq));
       if (head.size() != 1) {
-        Die(where + ": bad " + keyword + " name");
+        Diag diag(where);
+        
+        diag << ": bad ";
+        diag << keyword;
+        diag << " name";
+        diag.Fail();
       }
-      const std::string name = head[0];
+      const std::string& name = head[0];
       if (target.count(name) != 0) {
-        Die(where + ": duplicate " + keyword + " '" + name + "'");
+        Diag diag(where);
+        
+        diag << ": duplicate ";
+        diag << keyword;
+        diag << " '";
+        diag << name;
+        diag << "'";
+        diag.Fail();
       }
       target.emplace(name, ParseFloatList(rest.substr(eq + 1), where));
     } else if (keyword == "BIN") {
       const std::size_t eq = rest.find('=');
       if (eq == std::string::npos) {
-        Die(where + ": bad BIN line");
+        Diag diag(where);
+        
+        diag << ": bad BIN line";
+        diag.Fail();
       }
       std::vector<std::string> head = SplitWhitespace(rest.substr(0, eq));
       if (head.size() != 1) {
-        Die(where + ": bad BIN name");
+        Diag diag(where);
+        
+        diag << ": bad BIN name";
+        diag.Fail();
       }
-      const std::string name = head[0];
+      const std::string& name = head[0];
       if (current.bins.count(name) != 0) {
-        Die(where + ": duplicate BIN '" + name + "'");
+        Diag diag(where);
+        
+        diag << ": duplicate BIN '";
+        diag << name;
+        diag << "'";
+        diag.Fail();
       }
       current.bins.emplace(name, ParseHexList(rest.substr(eq + 1), where));
     } else {
-      Die(where + ": unknown directive '" + keyword + "'");
+      Diag diag(where);
+      
+      diag << ": unknown directive '";
+      diag << keyword;
+      diag << "'";
+      diag.Fail();
     }
   }
   if (have_case) {
@@ -293,12 +434,18 @@ std::vector<std::filesystem::path> CollectInput(const std::string& arg) {
     }
     std::sort(files.begin(), files.end());
     if (files.empty()) {
-      Die("no *.num vector files in " + path.string());
+      Diag diag("no *.num vector files in ");
+      
+      diag << path.string();
+      diag.Fail();
     }
     return files;
   }
   if (!std::filesystem::is_regular_file(path, ec)) {
-    Die("input is neither a file nor a directory: " + path.string());
+    Diag diag("input is neither a file nor a directory: ");
+    
+    diag << path.string();
+    diag.Fail();
   }
   return {path};
 }
@@ -407,7 +554,10 @@ std::string RunElementwiseScale(const Case& c) {
   char* end = nullptr;
   const float factor = static_cast<float>(std::strtod(raw.c_str(), &end));
   if (end == raw.c_str() || *end != '\0') {
-    Die(Where(c) + ": bad factor");
+    Diag diag(Where(c));
+    
+    diag << ": bad factor";
+    diag.Fail();
   }
   std::vector<float> out(x.size(), 0.0f);
   const KernelStatus status = elementwise_scale(x.data(), factor, out.data(), x.size());
@@ -420,7 +570,10 @@ std::string RunTemperature(const Case& c) {
   char* end = nullptr;
   const float temperature = static_cast<float>(std::strtod(raw.c_str(), &end));
   if (end == raw.c_str() || *end != '\0') {
-    Die(Where(c) + ": bad temperature");
+    Diag diag(Where(c));
+    
+    diag << ": bad temperature";
+    diag.Fail();
   }
   const KernelStatus status = logits_scale_temperature(logits.data(), temperature, logits.size());
   return CheckFull(c, status, ToDoubles(logits.data(), logits.size()));
@@ -430,7 +583,10 @@ std::string RunMask(const Case& c) {
   const std::vector<double> logits_d = GetInput(c, "logits");
   const std::vector<double> allowed_d = GetInput(c, "allowed");
   if (allowed_d.size() != logits_d.size()) {
-    Die(Where(c) + ": allowed length != logits length");
+    Diag diag(Where(c));
+    
+    diag << ": allowed length != logits length";
+    diag.Fail();
   }
   std::vector<float> logits = ToFloats(logits_d);
   std::vector<std::uint8_t> allowed;
@@ -469,7 +625,10 @@ std::string RunDequant(const Case& c) {
   const std::vector<unsigned char> bytes = GetBin(c, "block");
   const std::size_t block_count = bytes.size() / kQ4KBlockBytes;
   if (block_count == 0 || bytes.size() % kQ4KBlockBytes != 0) {
-    Die(Where(c) + ": BIN block length not a multiple of kQ4KBlockBytes");
+    Diag diag(Where(c));
+    
+    diag << ": BIN block length not a multiple of kQ4KBlockBytes";
+    diag.Fail();
   }
   std::vector<float> out(block_count * kQ4KElementsPerBlock, 0.0f);
   const KernelStatus status =
@@ -484,7 +643,10 @@ std::string RunRmsNorm(const Case& c) {
   char* end = nullptr;
   const float eps = static_cast<float>(std::strtod(raw.c_str(), &end));
   if (end == raw.c_str() || *end != '\0') {
-    Die(Where(c) + ": bad eps");
+    Diag diag(Where(c));
+    
+    diag << ": bad eps";
+    diag.Fail();
   }
   std::vector<float> out(x.size(), 0.0f);
   const KernelStatus status = rmsnorm(x.data(), w.data(), eps, out.data(), x.size());
@@ -499,7 +661,10 @@ std::string RunLayerNorm(const Case& c) {
   char* end = nullptr;
   const float eps = static_cast<float>(std::strtod(raw.c_str(), &end));
   if (end == raw.c_str() || *end != '\0') {
-    Die(Where(c) + ": bad eps");
+    Diag diag(Where(c));
+    
+    diag << ": bad eps";
+    diag.Fail();
   }
   std::vector<float> out(x.size(), 0.0f);
   const KernelStatus status =
@@ -522,10 +687,16 @@ std::string RunRope(const Case& c) {
   char* end = nullptr;
   const float theta = static_cast<float>(std::strtod(raw.c_str(), &end));
   if (end == raw.c_str() || *end != '\0') {
-    Die(Where(c) + ": bad theta");
+    Diag diag(Where(c));
+    
+    diag << ": bad theta";
+    diag.Fail();
   }
   if (head_dim != x.size()) {
-    Die(Where(c) + ": head_dim does not match x length");
+    Diag diag(Where(c));
+    
+    diag << ": head_dim does not match x length";
+    diag.Fail();
   }
   std::vector<float> out(x.size(), 0.0f);
   const KernelStatus status =
@@ -550,7 +721,10 @@ std::string RunKvRoundTrip(const Case& c) {
   const std::string slot_name = GetKey(c, "slot");
   const std::vector<float> src = ToFloats(GetInput(c, "src"));
   if (src.size() != head_dim) {
-    Die(Where(c) + ": src length != head_dim");
+    Diag diag(Where(c));
+    
+    diag << ": src length != head_dim";
+    diag.Fail();
   }
   KVSlot slot = KVSlot::kKeys;
   if (slot_name == "keys") {
@@ -558,7 +732,12 @@ std::string RunKvRoundTrip(const Case& c) {
   } else if (slot_name == "values") {
     slot = KVSlot::kValues;
   } else {
-    Die(Where(c) + ": unknown slot '" + slot_name + "'");
+    Diag diag(Where(c));
+    
+    diag << ": unknown slot '";
+    diag << slot_name;
+    diag << "'";
+    diag.Fail();
   }
 
   const std::size_t elems = num_heads * max_tokens * head_dim;
@@ -608,7 +787,10 @@ std::string RunAttention(const Case& c) {
   const std::vector<double> values_flat = GetInput(c, "values");
   if (query.size() != head_dim || keys_flat.size() != num_tokens * head_dim ||
       values_flat.size() != num_tokens * head_dim) {
-    Die(Where(c) + ": input length does not match KEY dimensions");
+    Diag diag(Where(c));
+    
+    diag << ": input length does not match KEY dimensions";
+    diag.Fail();
   }
 
   const std::size_t elems = num_heads * max_tokens * head_dim;
@@ -683,14 +865,26 @@ std::string RunCase(const Case& c) {
   if (op == "attention_single_head") {
     return RunAttention(c);
   }
-  Die("unknown op '" + op + "' in " + Where(c));
+  Diag diag("unknown op '");
+  
+  diag << op;
+  diag << "' in ";
+  diag << Where(c);
+  diag.Fail();
 }
 
 void RunFile(Runner& runner, const std::filesystem::path& path) {
   std::set<std::string> seen;
   for (const Case& c : ParseFile(path)) {
     if (!seen.insert(c.op + " " + c.name).second) {
-      Die("duplicate case '" + c.op + " " + c.name + "' in " + path.string());
+      Diag diag("duplicate case '");
+      
+      diag << c.op;
+      diag << " ";
+      diag << c.name;
+      diag << "' in ";
+      diag << path.string();
+      diag.Fail();
     }
     if (runner.op_filter != nullptr && *runner.op_filter != c.op) {
       continue;
@@ -717,14 +911,20 @@ int main(int argc, char** argv) {
     const std::string arg = argv[i];
     if (arg == "--op") {
       if (i + 1 >= argc) {
-        Die("--op requires a value");
+        Diag diag("--op requires a value");
+        
+        diag.Fail();
       }
       op_value = argv[++i];
       filter = &op_value;
     } else if (input.empty()) {
       input = arg;
     } else {
-      Die("unexpected argument '" + arg + "'");
+      Diag diag("unexpected argument '");
+      
+      diag << arg;
+      diag << "'";
+      diag.Fail();
     }
   }
   if (input.empty()) {
