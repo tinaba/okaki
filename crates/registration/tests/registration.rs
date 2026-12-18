@@ -327,8 +327,6 @@ fn symlinked_staged_file_is_refused() {
 #[cfg(unix)]
 #[test]
 fn read_only_staged_file_is_registered() {
-    use std::os::unix::fs::PermissionsExt;
-
     let root = temp_root("readonly-staged");
     let staged = stage(&root, &[("model.gguf", MODEL_A)]);
     // A read-only staged file (mode 0444, e.g. content restored by a cache

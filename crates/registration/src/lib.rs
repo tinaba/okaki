@@ -288,7 +288,10 @@ fn copy_file_synced(source: &Path, target: &Path) -> Result<(), RegistrationErro
     {
         use std::os::unix::fs::PermissionsExt;
         if let Ok(metadata) = fs::metadata(source) {
-            let _ = fs::set_permissions(target, std::fs::Permissions::from_mode(metadata.mode()));
+            let _ = fs::set_permissions(
+                target,
+                std::fs::Permissions::from_mode(metadata.permissions().mode()),
+            );
         }
     }
     Ok(())
