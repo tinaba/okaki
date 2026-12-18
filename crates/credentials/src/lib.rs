@@ -99,8 +99,9 @@ const CREDENTIAL_KEY_SEGMENTS: &[&str] = &[
 /// A key (dotted path) that must not carry a credential value in config.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CredentialKeyHit {
-    /// Dotted key path, e.g. `acquisition.hf_token`. Key names only — never
-    /// values (SEC-005: the scan must not leak what it found).
+    /// Dotted key path with array indexes, e.g. `acquisition.hf_token` or
+    /// `providers[0].hf_token`. Key names only — never values (SEC-005: the
+    /// scan must not leak what it found).
     pub path: String,
 }
 
@@ -161,11 +162,36 @@ fn walk(table: &toml::value::Table, prefix: &str, hits: &mut Vec<CredentialKeyHi
         };
         match value {
             toml::Value::Table(nested) => walk(nested, &path, hits),
+            toml::Value::Array(items) => {
+                // The array's own key is checked as a string-array carrier
+                // (e.g. `hf_tokens = ["..."]`); elements are then walked so
+                // table arrays and inline-table arrays are not skipped.
+                walk_array(items, &path, hits);
+                if key_matches_credential_pattern(key) && value_carries_secret(value) {
+                    hits.push(CredentialKeyHit { path });
+                }
+            }
             _ => {
                 if key_matches_credential_pattern(key) && value_carries_secret(value) {
                     hits.push(CredentialKeyHit { path });
                 }
             }
+        }
+    }
+}
+
+/// Descends into array elements — TOML tables (`[[providers]]`), inline
+/// tables in arrays, and nested arrays — reporting element indexes in key
+/// paths (`providers[0].hf_token`) so a pasted token inside a table array
+/// is identified instead of slipping past the scan. Bare scalars carry no
+/// key of their own; the owning key is checked by `walk`.
+fn walk_array(items: &[toml::Value], prefix: &str, hits: &mut Vec<CredentialKeyHit>) {
+    for (index, item) in items.iter().enumerate() {
+        let path = format!("{prefix}[{index}]");
+        match item {
+            toml::Value::Table(nested) => walk(nested, &path, hits),
+            toml::Value::Array(nested) => walk_array(nested, &path, hits),
+            _ => {}
         }
     }
 }
@@ -312,6 +338,39 @@ max_tokens = 512
         .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "acquisition.hf_token");
+    }
+
+    #[test]
+    fn scan_flags_credential_keys_inside_table_arrays() {
+        let hits = find_credential_keys(
+            r#"
+[[providers]]
+name = "org/model-a"
+
+[[providers]]
+name = "org/model-b"
+hf_token = "hf_pasted_in_array"
+max_tokens = 512
+"#,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "providers[1].hf_token");
+    }
+
+    #[test]
+    fn scan_flags_nested_inline_table_arrays_without_losing_string_arrays() {
+        let hits = find_credential_keys(
+            r#"
+hf_tokens = ["hf_plain_string_array"]
+[[inline_list]]
+api_key = "hf_inline_table_secret"
+"#,
+        )
+        .unwrap();
+        let paths: Vec<&str> = hits.iter().map(|hit| hit.path.as_str()).collect();
+        assert!(paths.contains(&"hf_tokens"));
+        assert!(paths.contains(&"inline_list[0].api_key"));
     }
 
     #[test]

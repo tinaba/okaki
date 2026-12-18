@@ -321,6 +321,29 @@ mod tests {
     }
 
     #[test]
+    fn credential_key_in_table_array_is_rejected_without_echo() {
+        // A token pasted inside a TOML array of tables must reach the
+        // credential scan (not fall through to the generic unknown-field
+        // error), with the element index in the reported path.
+        let err = parse(
+            "[service]\nbind = \"127.0.0.1:8443\"\n\n[[providers]]\nname = \"org/m\"\nhf_token = \"hf_pasted_in_array\"\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("OKK-CRED-CONFIG-KEY"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            err.contains("providers[0].hf_token"),
+            "path must carry the array index: {err}"
+        );
+        assert!(
+            !err.contains("hf_pasted_in_array"),
+            "refusal must never echo the value: {err}"
+        );
+    }
+
+    #[test]
     fn numeric_counter_key_is_not_treated_as_credential() {
         // `max_tokens` matches the key pattern but carries an integer, so the
         // credential scan passes; strict unknown-field rejection still applies.
