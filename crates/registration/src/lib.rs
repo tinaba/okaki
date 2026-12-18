@@ -250,19 +250,48 @@ fn sha256_file(path: &Path) -> Result<(String, u64), RegistrationError> {
     Ok((format!("{:x}", hasher.finalize()), total))
 }
 
-/// Flushes `path` to stable storage so a later durable commit really covers
-/// these bytes (RT-MOD-006): hashing reads back through the page cache and
-/// proves nothing about power-loss durability.
-fn sync_file(path: &Path) -> Result<(), RegistrationError> {
-    let file = fs::OpenOptions::new()
-        .append(true)
-        .open(path)
+/// Copies `source` to `target` through a freshly created, writable
+/// destination handle and flushes that handle before returning (durability,
+/// RT-MOD-006): hashing reads back through the page cache and proves nothing
+/// about power-loss durability. Copying through the handle — instead of
+/// `fs::copy` followed by reopening the copy — keeps a read-only staged file
+/// (mode 0444) registrable: the destination is created writable regardless
+/// of the source's permissions, and the sync never needs write access to a
+/// permission-restricted path.
+fn copy_file_synced(source: &Path, target: &Path) -> Result<(), RegistrationError> {
+    let mut reader = fs::File::open(source).map_err(|e| RegistrationError::Io {
+        detail: format!("cannot open {}: {e}", source.display()),
+    })?;
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(target)
         .map_err(|e| RegistrationError::Io {
-            detail: format!("cannot open {} for sync: {e}", path.display()),
+            detail: format!("cannot create {}: {e}", target.display()),
         })?;
-    file.sync_all().map_err(|e| RegistrationError::Io {
-        detail: format!("cannot sync {}: {e}", path.display()),
-    })
+    std::io::copy(&mut reader, &mut writer).map_err(|e| RegistrationError::Io {
+        detail: format!(
+            "cannot copy {} into {}: {e}",
+            source.display(),
+            target.display()
+        ),
+    })?;
+    writer.sync_all().map_err(|e| RegistrationError::Io {
+        detail: format!("cannot sync {}: {e}", target.display()),
+    })?;
+    drop(writer);
+    // Preserve the staged file's permission bits on the copy, matching the
+    // behaviour `fs::copy` provided, applied through the path after the
+    // durable sync (never by reopening the copy in write mode).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = fs::metadata(source) {
+            let _ = fs::set_permissions(target, std::fs::Permissions::from_mode(metadata.mode()));
+        }
+    }
+    Ok(())
 }
 
 /// Best-effort durability for the directory entries in `dir` (POSIX only;
@@ -356,7 +385,11 @@ impl ModelRegistry {
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS models (
-                    model_id TEXT PRIMARY KEY,
+                    -- COLLATE NOCASE: two IDs differing only in case would
+                    -- name the same directory on case-insensitive filesystems
+                    -- (Windows/macOS), so the registry keeps one canonical row
+                    -- per directory instead of case-alias READY rows.
+                    model_id TEXT PRIMARY KEY COLLATE NOCASE,
                     manifest_json TEXT NOT NULL,
                     manifest_digest TEXT NOT NULL,
                     registered_at_unix_ms INTEGER NOT NULL
@@ -373,7 +406,7 @@ impl ModelRegistry {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT manifest_json, manifest_digest, registered_at_unix_ms \
+                "SELECT model_id, manifest_json, manifest_digest, registered_at_unix_ms \
                  FROM models WHERE model_id = ?1",
             )
             .map_err(Self::statement_error)?;
@@ -382,20 +415,23 @@ impl ModelRegistry {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
                 ))
             })
             .map_err(Self::statement_error)?;
         let Some(row) = rows.next() else {
             return Ok(None);
         };
-        let (json, digest, registered_at) = row.map_err(Self::statement_error)?;
+        let (stored_id, json, digest, registered_at) = row.map_err(Self::statement_error)?;
         let manifest: ReadyManifest =
             serde_json::from_str(&json).map_err(|e| RegistrationError::Io {
                 detail: format!("stored manifest for {model_id} is unreadable: {e}"),
             })?;
         Ok(Some(RegisteredModel {
-            model_id: model_id.to_string(),
+            // The stored (canonical) ID: the case-insensitive lookup may
+            // have matched a row whose ID differs only in case.
+            model_id: stored_id,
             manifest,
             manifest_digest: digest,
             registered_at_unix_ms: registered_at.max(0) as u64,
@@ -447,12 +483,17 @@ impl ModelRegistry {
     ///    against the manifest.
     /// 4. REGISTER: one SQLite transaction inserts the `READY` row while a
     ///    directory rename moves the prepared files into place; either
-    ///    failure rolls the transaction back and removes the temp
-    ///    directory, so a crash before the commit never exposes a partial
-    ///    model.
+    ///    failure rolls the transaction back and removes the prepared
+    ///    directory — but only while no registry row has adopted it, so a
+    ///    concurrent reconciliation of the same directory can never end
+    ///    READY on bytes a failed publisher is deleting. A crash before the
+    ///    commit therefore never exposes a partial model.
     ///
     /// Re-registering the same manifest for the same ID is idempotent; the
     /// same ID with different content is a [`RegistrationError::Conflict`].
+    /// Model IDs are unique case-insensitively: two IDs differing only in
+    /// case name the same directory on case-insensitive filesystems, so the
+    /// variant is refused rather than aliased (fail closed).
     pub fn register(
         &self,
         manifest: &ReadyManifest,
@@ -485,8 +526,15 @@ impl ModelRegistry {
         let final_dir = models_root.join(&manifest.model_id);
         if final_dir.exists() {
             if verify_files(manifest, &final_dir).is_ok() {
+                // Durability (RT-MOD-006): an interrupted publisher synced
+                // the file bytes before the rename but may have died before
+                // the parent-directory sync made the name itself durable.
+                // Flush the directory entries before committing the
+                // recovered row — the same durability step the normal
+                // publish path takes after its rename.
+                sync_dir_entries(models_root);
                 let registered_at = now_unix_ms();
-                self.insert_model_row(manifest, &digest, registered_at)?;
+                self.commit_recovered_row(manifest, &digest, registered_at, &final_dir)?;
                 return Ok(RegisteredModel {
                     model_id: manifest.model_id.clone(),
                     manifest: manifest.clone(),
@@ -540,30 +588,31 @@ impl ModelRegistry {
                     detail: format!("cannot create {}: {e}", parent.display()),
                 })?;
             }
-            fs::copy(&source, &target).map_err(|e| RegistrationError::Io {
-                detail: format!(
-                    "cannot copy {} into {}: {e}",
-                    source.display(),
-                    target.display()
-                ),
-            })?;
-            // Durability (RT-MOD-006): flush the copy to stable storage
-            // before the READY row can commit; the hash below reads back
-            // through the page cache and proves nothing about power loss.
-            sync_file(&target)?;
+            // Durability (RT-MOD-006): copy through a writable destination
+            // handle and flush it to stable storage before the READY row can
+            // commit; the hash below reads back through the page cache and
+            // proves nothing about power loss. Copying through the handle
+            // (instead of `fs::copy` plus a write-mode reopen) keeps a
+            // read-only staged file registrable.
+            copy_file_synced(&source, &target)?;
         }
         verify_files(manifest, temp_dir)
     }
 
     /// Records the READY row for a final directory that `register` proved
     /// re-verifies exactly (orphan reconciliation after an interrupted
-    /// commit). The row write is transactional and rolls back explicitly on
-    /// failure.
-    fn insert_model_row(
+    /// commit). The directory and its manifest are re-checked *under the
+    /// write lock*: a publisher whose COMMIT just failed removes its
+    /// published directory only while no row has adopted it, and this row
+    /// can only commit while holding that same lock, so a failed publisher
+    /// can never delete a directory this recovery has already adopted. The
+    /// row write is transactional and rolls back explicitly on failure.
+    fn commit_recovered_row(
         &self,
         manifest: &ReadyManifest,
         digest: &str,
         registered_at: u64,
+        final_dir: &Path,
     ) -> Result<(), RegistrationError> {
         let manifest_json = serde_json::to_string(manifest).map_err(|e| RegistrationError::Io {
             detail: format!("manifest is not serializable: {e}"),
@@ -571,6 +620,37 @@ impl ModelRegistry {
         self.connection
             .execute("BEGIN IMMEDIATE", [])
             .map_err(Self::statement_error)?;
+        // A concurrent registration may have recorded the row first; then
+        // this reconciliation resolves against what was actually stored.
+        let existing = match self.connection.query_row(
+            "SELECT manifest_digest FROM models WHERE model_id = ?1",
+            params![manifest.model_id],
+            |row| row.get::<_, String>(0),
+        ) {
+            Ok(stored) => Some(stored),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(err) => {
+                let _ = self.connection.execute("ROLLBACK", []);
+                return Err(Self::statement_error(err));
+            }
+        };
+        if let Some(stored) = existing {
+            let _ = self.connection.execute("ROLLBACK", []);
+            return if stored == digest {
+                Ok(())
+            } else {
+                Err(RegistrationError::Conflict {
+                    model_id: manifest.model_id.clone(),
+                })
+            };
+        }
+        // Re-check the directory under the lock (the publisher-cleanup race
+        // this serialization exists for): the bytes must still verify
+        // exactly before the row can commit.
+        if let Err(err) = verify_files(manifest, final_dir) {
+            let _ = self.connection.execute("ROLLBACK", []);
+            return Err(err);
+        }
         let insert = self.connection.execute(
             "INSERT INTO models (model_id, manifest_json, manifest_digest, \
              registered_at_unix_ms) VALUES (?1, ?2, ?3, ?4)",
@@ -653,10 +733,11 @@ impl ModelRegistry {
         if let Err(err) = self.connection.execute("COMMIT", []) {
             // SQLITE_BUSY on COMMIT can leave the transaction open: roll it
             // back explicitly so no later read on this connection can see a
-            // row that never committed (a false READY), and remove the
-            // directory this call published so a retry starts clean.
+            // row that never committed (a false READY), then remove the
+            // directory this call published so a retry starts clean — but
+            // only while no row has adopted it (see release_failed_publish).
             let _ = self.connection.execute("ROLLBACK", []);
-            let _ = fs::remove_dir_all(&final_dir);
+            self.release_failed_publish(&final_dir, &manifest.model_id);
             return Err(RegistrationError::Io {
                 detail: format!("cannot commit registration: {err}"),
             });
@@ -667,6 +748,37 @@ impl ModelRegistry {
             manifest_digest: digest.to_string(),
             registered_at_unix_ms: registered_at,
         })
+    }
+
+    /// Removes a published directory whose COMMIT just failed, but only if
+    /// no registry row has adopted it. The write lock is held across the
+    /// deletion so a concurrent orphan reconciliation (which re-verifies and
+    /// commits its row under that same lock) cannot end with a READY row
+    /// pointing at a directory being deleted: either the row is visible
+    /// here and the directory is kept, or the lock is taken first and the
+    /// recovery's locked re-verification then fails on the removed
+    /// directory. If the lock cannot be taken at all the directory is kept
+    /// (fail closed): an unadopted orphan directory is reconciled or refused
+    /// on the next register(), while a deleted-but-adopted one is not
+    /// recoverable.
+    fn release_failed_publish(&self, final_dir: &Path, model_id: &str) {
+        if self.connection.execute("BEGIN IMMEDIATE", []).is_err() {
+            return;
+        }
+        let adopted = match self.connection.query_row(
+            "SELECT 1 FROM models WHERE model_id = ?1",
+            params![model_id],
+            |_| Ok(()),
+        ) {
+            Ok(()) => true,
+            Err(rusqlite::Error::QueryReturnedNoRows) => false,
+            // Any other error: treat the directory as adopted (keep it).
+            Err(_) => true,
+        };
+        if !adopted {
+            let _ = fs::remove_dir_all(final_dir);
+        }
+        let _ = self.connection.execute("ROLLBACK", []);
     }
 
     /// Removes `.tmp-*` directories under `models_root` whose last-modified
@@ -785,5 +897,37 @@ mod tests {
         manifest.tokenizer_identity = "tok-v1".to_string();
         manifest.files.clear();
         assert!(validate_manifest(&manifest).is_err());
+    }
+
+    #[test]
+    fn failed_publish_cleanup_keeps_an_adopted_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "okaki-registration-adopt-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("unadopted")).unwrap();
+        fs::create_dir_all(root.join("adopted")).unwrap();
+        let registry = ModelRegistry::open_in_memory();
+        registry
+            .connection
+            .execute(
+                "INSERT INTO models (model_id, manifest_json, manifest_digest, \
+                 registered_at_unix_ms) VALUES ('adopted', '{}', 'digest', 0)",
+                [],
+            )
+            .expect("test row insert");
+
+        // Without a READY row the failed publish removes the directory...
+        registry.release_failed_publish(&root.join("unadopted"), "unadopted");
+        assert!(!root.join("unadopted").exists());
+        // ...with a READY row the directory is adopted and must survive.
+        registry.release_failed_publish(&root.join("adopted"), "adopted");
+        assert!(root.join("adopted").exists());
+
+        drop(registry);
+        let _ = fs::remove_dir_all(&root);
     }
 }

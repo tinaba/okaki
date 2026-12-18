@@ -8,6 +8,7 @@ use okaki_registration::{
     manifest_digest, validate_manifest, ManifestFile, ModelRegistry, ReadyManifest,
     RegistrationError,
 };
+use rusqlite::Connection;
 
 fn temp_root(name: &str) -> PathBuf {
     let mut root = std::env::temp_dir();
@@ -323,6 +324,31 @@ fn symlinked_staged_file_is_refused() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn read_only_staged_file_is_registered() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_root("readonly-staged");
+    let staged = stage(&root, &[("model.gguf", MODEL_A)]);
+    // A read-only staged file (mode 0444, e.g. content restored by a cache
+    // tool) must be registrable: the copy goes through a writable
+    // destination handle instead of reopening a permission-restricted copy
+    // in write mode (PR-060 review).
+    fs::set_permissions(staged.join("model.gguf"), fs::Permissions::from_mode(0o444)).unwrap();
+    let manifest = manifest("model-a", &[("model.gguf", MODEL_A)]);
+    let registry = ModelRegistry::open_in_memory();
+    let models_root = root.join("models");
+
+    let registered = registry
+        .register(&manifest, &staged, &models_root)
+        .expect("a read-only staged file must register");
+    assert_eq!(registered.model_id, "model-a");
+    assert!(models_root.join("model-a/model.gguf").is_file());
+    drop(registry);
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn sweep_removes_only_aged_temp_directories() {
     let root = temp_root("sweep");
@@ -349,5 +375,85 @@ fn sweep_removes_only_aged_temp_directories() {
     assert!(removed.contains(&".tmp-a-1".to_string()));
     assert!(!models_root.join(".tmp-a-1").exists());
     assert!(models_root.join("model-ready").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn case_variant_ids_cannot_share_one_ready_directory() {
+    let root = temp_root("case-variant");
+    let staged = stage(&root, &[("model.gguf", MODEL_A)]);
+    let db_path = root.join("registry.sqlite");
+    let models_root = root.join("models");
+    let registry = ModelRegistry::open(&db_path).unwrap();
+
+    registry
+        .register(
+            &manifest("model-a", &[("model.gguf", MODEL_A)]),
+            &staged,
+            &models_root,
+        )
+        .expect("first registration must succeed");
+
+    // "Model-A" differs only in case: on case-insensitive filesystems it
+    // names the same directory, so the registry must refuse it instead of
+    // recording a second READY row aliasing the first one's files (PR-060
+    // review; RT-MOD-005 fail-closed).
+    let err = registry
+        .register(
+            &manifest("Model-A", &[("model.gguf", MODEL_A)]),
+            &staged,
+            &models_root,
+        )
+        .expect_err("a case-variant ID must not alias a READY model");
+    assert_eq!(err.code().0, errors::codes::OKK_MDL_REG_CONFLICT);
+
+    // The lookup is case-insensitive and still serves exactly one row under
+    // the originally stored (canonical) ID.
+    let listed = registry.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    let stored = registry
+        .get("Model-A")
+        .unwrap()
+        .expect("case-insensitive lookup must find the canonical row");
+    assert_eq!(stored.model_id, "model-a");
+    drop(registry);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn commit_failure_after_rename_cleans_only_unadopted_directory() {
+    let root = temp_root("commit-busy");
+    let staged = stage(&root, &[("model.gguf", MODEL_A)]);
+    let manifest = manifest("model-a", &[("model.gguf", MODEL_A)]);
+    let db_path = root.join("registry.sqlite");
+    let models_root = root.join("models");
+
+    let registry = ModelRegistry::open(&db_path).unwrap();
+    // A second connection holding a read transaction blocks the writer's
+    // COMMIT (the rollback journal needs an exclusive lock), forcing the
+    // publish's COMMIT to fail after the directory rename already landed.
+    let blocker = Connection::open(&db_path).unwrap();
+    blocker.execute("BEGIN", []).unwrap();
+    blocker
+        .query_row("SELECT COUNT(*) FROM models", [], |_| Ok(()))
+        .unwrap();
+
+    let err = registry
+        .register(&manifest, &staged, &models_root)
+        .expect_err("a blocked COMMIT must fail the registration");
+    assert!(matches!(err, RegistrationError::Io { .. }));
+    // The published directory was unadopted (no row committed), so the
+    // failed publish removed it and the registry stays empty (AC-011).
+    assert!(registry.get("model-a").unwrap().is_none());
+    assert!(!models_root.join("model-a").exists());
+
+    // Releasing the reader lets a retry converge on a clean registration.
+    blocker.execute("ROLLBACK", []).unwrap();
+    drop(blocker);
+    registry
+        .register(&manifest, &staged, &models_root)
+        .expect("retry after the busy commit must succeed");
+    assert!(registry.get("model-a").unwrap().is_some());
+    drop(registry);
     fs::remove_dir_all(&root).unwrap();
 }
