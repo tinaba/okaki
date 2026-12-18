@@ -51,9 +51,7 @@ enable_testing()
 add_subdirectory(testing)
 add_subdirectory(core)
 
-if(OKAKI_BACKEND_CUDA)
-  add_subdirectory(backend/cuda)
-endif()
+add_subdirectory(backend)
 
 add_subdirectory(gpu)
 
