@@ -634,6 +634,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-registration"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "okaki-supervisor"
 version = "0.0.0"
 dependencies = [
