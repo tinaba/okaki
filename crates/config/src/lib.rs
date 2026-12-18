@@ -60,7 +60,13 @@ impl Default for RootConfig {
 }
 
 /// Parse configuration text with unknown-key rejection.
+///
+/// Credential-pattern key names are refused first with `OKK-CRED-CONFIG-KEY`
+/// (design §8 step 2, review PM-01, SEC-005): a token pasted into the config
+/// file is rejected as a credential violation, not merely an unknown field,
+/// and the refusal never echoes the value.
 pub fn parse(input: &str) -> Result<RootConfig, String> {
+    credentials::reject_credential_keys(input).map_err(|e| e.to_string())?;
     toml::from_str(input).map_err(|e| e.to_string())
 }
 
@@ -296,6 +302,35 @@ mod tests {
         let err =
             parse("[service]\nbind = \"127.0.0.1:8443\"\n\n[engine]\nwarmed = true\n").unwrap_err();
         assert!(err.contains("unknown field"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn credential_key_in_config_is_rejected_without_echo() {
+        let err = parse(
+            "[service]\nbind = \"127.0.0.1:8443\"\n\n[acquisition]\nhf_token = \"hf_pasted_secret\"\n",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("OKK-CRED-CONFIG-KEY"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !err.contains("hf_pasted_secret"),
+            "refusal must never echo the value: {err}"
+        );
+    }
+
+    #[test]
+    fn numeric_counter_key_is_not_treated_as_credential() {
+        // `max_tokens` matches the key pattern but carries an integer, so the
+        // credential scan passes; strict unknown-field rejection still applies.
+        let err = parse("[service]\nbind = \"127.0.0.1:8443\"\n\n[limits]\nmax_tokens = 512\n")
+            .unwrap_err();
+        assert!(err.contains("unknown field"), "unexpected error: {err}");
+        assert!(
+            !err.contains("OKK-CRED"),
+            "unexpected credential refusal: {err}"
+        );
     }
 
     #[test]

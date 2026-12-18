@@ -19,6 +19,7 @@ fails if any referenced runbook is missing, if a runbook is orphaned, or if an
 | [admission-history-storage.md](admission-history-storage.md) | `OKK-ADM-0003`, `OKK-ADM-0004` |
 | [sec-path-escape.md](sec-path-escape.md) | `OKK-SEC-0103` |
 | [chat-template-rejected.md](chat-template-rejected.md) | `OKK-TPL-UNSUPPORTED`, `OKK-TPL-LIMIT`, `OKK-TPL-MALFORMED` |
+| [credential-intake.md](credential-intake.md) | `OKK-CRED-CONFIG-KEY`, `OKK-CRED-MISSING`, `OKK-CRED-BEARER-REUSED` |
 | [quarantine.md](quarantine.md) | operational state (design §7.2.6) |
 | [compat-fail-closed.md](compat-fail-closed.md) | admission marker (REF-008) |
 | [thermal-reserve-drift.md](thermal-reserve-drift.md) | drift events (DOC-004 §5) |

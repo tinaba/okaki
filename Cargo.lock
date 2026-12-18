@@ -593,8 +593,18 @@ dependencies = [
 name = "okaki-config"
 version = "0.0.0"
 dependencies = [
+ "okaki-credentials",
  "serde",
  "serde_yaml",
+ "toml",
+]
+
+[[package]]
+name = "okaki-credentials"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "thiserror",
  "toml",
 ]
 
