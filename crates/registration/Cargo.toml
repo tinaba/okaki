@@ -1,0 +1,15 @@
+[package]
+name = "okaki-registration"
+description = "M8 VERIFY + REGISTER: SHA-256 verification of every file and the atomic READY commit (PR-060; RT-MOD-005/006/011, AC-011, design §8 steps 4-5)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+errors = { path = "../errors", version = "0.0.0" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+thiserror = { workspace = true }

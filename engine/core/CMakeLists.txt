@@ -12,6 +12,7 @@ add_library(okaki_core STATIC
   src/mapped_file.cpp
   src/sha256.cpp
   src/model_digest.cpp
+  src/scheduler_queue.cpp
   src/weight_loader.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
@@ -87,6 +88,10 @@ add_test(NAME model_digest_test COMMAND model_digest_test)
 add_executable(weight_loader_test tests/weight_loader_test.cpp)
 target_link_libraries(weight_loader_test PRIVATE okaki_core okaki_test_backends okaki_test_support)
 add_test(NAME weight_loader_test COMMAND weight_loader_test)
+
+add_executable(scheduler_queue_test tests/scheduler_queue_test.cpp)
+target_link_libraries(scheduler_queue_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME scheduler_queue_test COMMAND scheduler_queue_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
