@@ -14,11 +14,13 @@ fails if any referenced runbook is missing, if a runbook is orphaned, or if an
 | [engine-start-failed.md](engine-start-failed.md) | `OKK-ENG-START-FAILED`, `OKK-BOOT-RACE` |
 | [engine-crash-hang.md](engine-crash-hang.md) | `OKK-ENG-CRASH`, `OKK-ENG-HANG` |
 | [queue-overload.md](queue-overload.md) | `OKK-SRV-OVERLOADED` |
+| [queue-wait-timeout.md](queue-wait-timeout.md) | `OKK-SRV-WAIT-TIMEOUT` |
 | [model-gguf-rejected.md](model-gguf-rejected.md) | `OKK-MDL-GGUF-NOT-GGUF`, `OKK-MDL-GGUF-MALFORMED`, `OKK-MDL-GGUF-TOO-LARGE` |
 | [admission-dry-run-rejected.md](admission-dry-run-rejected.md) | `OKK-ADM-0002` |
 | [admission-history-storage.md](admission-history-storage.md) | `OKK-ADM-0003`, `OKK-ADM-0004` |
 | [sec-path-escape.md](sec-path-escape.md) | `OKK-SEC-0103` |
 | [chat-template-rejected.md](chat-template-rejected.md) | `OKK-TPL-UNSUPPORTED`, `OKK-TPL-LIMIT`, `OKK-TPL-MALFORMED` |
+| [model-registration-rejected.md](model-registration-rejected.md) | `OKK-MDL-REG-MANIFEST-INVALID`, `OKK-MDL-REG-FILE-ABSENT`, `OKK-MDL-REG-DIGEST-MISMATCH`, `OKK-MDL-REG-CONFLICT`, `OKK-MDL-REG-IO` |
 | [model-staging-cleanup.md](model-staging-cleanup.md) | `OKK-MDL-STAGING-ID-INVALID`, `OKK-MDL-STAGING-ABSENT`, `OKK-MDL-STAGING-CORRUPT` |
 | [quarantine.md](quarantine.md) | operational state (design §7.2.6) |
 | [compat-fail-closed.md](compat-fail-closed.md) | admission marker (REF-008) |
