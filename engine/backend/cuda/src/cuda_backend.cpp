@@ -97,7 +97,7 @@ SeamError translate_cuda_status(int cuda_status) noexcept {
     case k_cuda_error_not_supported:
       return SeamError::kUnsupported;
     case k_cuda_error_unknown:
-      break;
+      [[fallthrough]];
     default:
       break;
   }
