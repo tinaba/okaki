@@ -34,6 +34,7 @@ pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
 pub const OKK_MDL_STAGING_ID_INVALID: &str = "OKK-MDL-STAGING-ID-INVALID";
+pub const OKK_MDL_STAGING_REQUEST_MALFORMED: &str = "OKK-MDL-STAGING-REQUEST-MALFORMED";
 pub const OKK_MDL_STAGING_ABSENT: &str = "OKK-MDL-STAGING-ABSENT";
 pub const OKK_MDL_STAGING_CORRUPT: &str = "OKK-MDL-STAGING-CORRUPT";
 
@@ -68,6 +69,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
     OKK_MDL_STAGING_ID_INVALID,
+    OKK_MDL_STAGING_REQUEST_MALFORMED,
     OKK_MDL_STAGING_ABSENT,
     OKK_MDL_STAGING_CORRUPT,
 ];
@@ -362,6 +364,16 @@ pub const REGISTRY: &[ErrorSpec] = &[
         remediation: "Address staging entries by the content digest the acquisition recorded; never pass model names, user input, or hand-edited identifiers to the staging maintenance endpoints.",
         kb: "OKK-KB-0037",
         http: 422,
+        runbook: "docs/runbooks/model-staging-cleanup.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-STAGING-REQUEST-MALFORMED",
+        severity: "warn",
+        component: "MDL",
+        explanation: "A staging maintenance request body was not valid JSON for the endpoint, or carried fields the endpoint does not define, so the request was rejected before any staging state was touched.",
+        remediation: "Re-send the request with a JSON body matching the endpoint schema (for staging removal, an explicit confirm set to true and no unknown fields); the rejected request changed nothing.",
+        kb: "OKK-KB-0040",
+        http: 400,
         runbook: "docs/runbooks/model-staging-cleanup.md",
     },
     ErrorSpec {

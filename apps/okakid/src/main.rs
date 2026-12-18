@@ -945,11 +945,27 @@ async fn admin_staging_list(
     Ok(Json(serde_json::json!({ "entries": entries })))
 }
 
+/// Removal requires an explicit named `confirm: true` (SEC-005). The field
+/// is required (no serde default), so an object without an explicit boolean
+/// `confirm` — `{}`, missing keys, wrong types, unknown keys — is a parse
+/// failure that lands in the audited malformed-request rejection, never a
+/// silent confirmation. Only the empty body short-circuits before parsing,
+/// as a confirmation rejection. Note: serde also maps sequence-shaped JSON
+/// (e.g. `[true]`) onto named-field structs positionally, so the handler
+/// additionally requires the body to be a JSON object before parsing.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StagingRemoveBody {
-    #[serde(default)]
     confirm: bool,
+}
+
+/// True only when the raw body is a JSON object. Guards the deserialization
+/// above against positional sequence shapes, which serde would otherwise
+/// accept as field values (`[true]` → `confirm = true`).
+fn is_json_object(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .map(|value| value.is_object())
+        .unwrap_or(false)
 }
 
 /// DELETE /admin/v1/staging/{id} — remove a partial download or corrupt
@@ -966,6 +982,24 @@ async fn admin_staging_remove(
     // rejected attempts are never silent.
     let confirm = if body.is_empty() {
         false
+    } else if !is_json_object(&body) {
+        // Sequence shapes and scalars are malformed for this endpoint: they
+        // must never be interpreted as positional confirmations.
+        let _ = services.audit.lock().unwrap().record(
+            "operator",
+            "admin.staging.remove",
+            &id,
+            "rejected",
+            None,
+            Some("malformed request body (OKK-MDL-STAGING-REQUEST-MALFORMED)"),
+        );
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                code: codes::OKK_MDL_STAGING_REQUEST_MALFORMED,
+                message: "request body must be a JSON object for this endpoint".to_string(),
+            }),
+        ));
     } else {
         match serde_json::from_slice::<StagingRemoveBody>(&body) {
             Ok(parsed) => parsed.confirm,
@@ -976,12 +1010,12 @@ async fn admin_staging_remove(
                     &id,
                     "rejected",
                     None,
-                    Some("malformed request body (OKK-ADM-0002)"),
+                    Some("malformed request body (OKK-MDL-STAGING-REQUEST-MALFORMED)"),
                 );
                 return Err((
                     StatusCode::BAD_REQUEST,
                     Json(ApiError {
-                        code: codes::OKK_ADM_0002,
+                        code: codes::OKK_MDL_STAGING_REQUEST_MALFORMED,
                         message: "request body is not valid JSON for this endpoint".to_string(),
                     }),
                 ));
@@ -1650,13 +1684,17 @@ mod tests {
             delete_json(router.clone(), &format!("/admin/v1/staging/{id}"), None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(payload["code"], "OKK-ADM-0001");
-        let (status, _) = delete_json(
+        // An object without the required `confirm` key is a parse failure
+        // under the required-field schema: the malformed-request rejection,
+        // audited like any other refusal.
+        let (status, payload) = delete_json(
             router.clone(),
             &format!("/admin/v1/staging/{id}"),
             Some(serde_json::json!({})),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(payload["code"], "OKK-MDL-STAGING-REQUEST-MALFORMED");
         // The rejection never touched disk.
         assert!(root.join(&id[..2]).join(&id).exists());
         let _ = std::fs::remove_dir_all(root);
@@ -1725,6 +1763,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn staging_remove_never_accepts_unnamed_confirmations() {
+        let (router, area, root) = staging_test_router();
+        let id = fake_digest(0x66);
+        area.begin(&id, 4).expect("begin");
+        // Only the object form with the named boolean `confirm: true` may
+        // succeed; every other shape or value is a malformed-request
+        // rejection, and nothing may remove the entry.
+        for (raw, expected) in [
+            ("[true]", "OKK-MDL-STAGING-REQUEST-MALFORMED"),
+            ("true", "OKK-MDL-STAGING-REQUEST-MALFORMED"),
+            ("{}", "OKK-MDL-STAGING-REQUEST-MALFORMED"),
+            ("{\"confirmed\": true}", "OKK-MDL-STAGING-REQUEST-MALFORMED"),
+            ("{\"confirm\": false}", "OKK-ADM-0001"),
+            (
+                "{\"confirm\": \"true\"}",
+                "OKK-MDL-STAGING-REQUEST-MALFORMED",
+            ),
+            ("{\"confirm\": 1}", "OKK-MDL-STAGING-REQUEST-MALFORMED"),
+        ] {
+            let response = axum::http::Request::delete(format!("/admin/v1/staging/{id}"))
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(raw))
+                .unwrap();
+            let (status, payload) =
+                finish_json(router.clone().oneshot(response).await.unwrap()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "body {raw}");
+            assert_eq!(payload["code"], expected, "body {raw}");
+            assert!(root.join(&id[..2]).join(&id).exists());
+            assert_eq!(area.list(now_unix_ms()).expect("list").len(), 1);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn staging_remove_malformed_body_is_audited_rejection() {
         let (router, area, root, audit) = staging_test_router_with_audit();
         let id = fake_digest(0x55);
@@ -1736,7 +1808,7 @@ mod tests {
             .unwrap();
         let (status, payload) = finish_json(router.oneshot(response).await.unwrap()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(payload["code"], "OKK-ADM-0002");
+        assert_eq!(payload["code"], "OKK-MDL-STAGING-REQUEST-MALFORMED");
         let rejections: i64 = audit
             .lock()
             .unwrap()

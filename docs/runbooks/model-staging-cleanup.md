@@ -1,7 +1,8 @@
 # Runbook: staging maintenance (`OKK-MDL-STAGING-*`)
 
-Codes: `OKK-MDL-STAGING-ID-INVALID`, `OKK-MDL-STAGING-ABSENT`,
-`OKK-MDL-STAGING-CORRUPT`. KB references: OKK-KB-0037 / 0038 / 0039.
+Codes: `OKK-MDL-STAGING-REQUEST-MALFORMED`, `OKK-MDL-STAGING-ID-INVALID`,
+`OKK-MDL-STAGING-ABSENT`, `OKK-MDL-STAGING-CORRUPT`.
+KB references: OKK-KB-0037 / 0038 / 0039 / 0040.
 
 Staging holds in-progress model downloads (design §8 step 3). Staged content
 is content-addressed (`<staging-root>/<digest[0..2]>/<digest>/`), invisible to
@@ -31,6 +32,17 @@ reclaimed byte count. Destructive-confirmation rules apply (RT-ADMGT-003):
 without `confirm: true` the call is rejected and audited.
 
 ## 3. Per-code procedure
+
+### `OKK-MDL-STAGING-REQUEST-MALFORMED` (400)
+
+The request body was not valid JSON for this endpoint, or carried fields the
+endpoint does not define (including array-shaped bodies — only the object form
+with the named `confirm` field parses). Nothing was changed.
+
+1. Re-send the request with `Content-Type: application/json` and a body of
+   `{"confirm": true}` (removal) matching the endpoint schema exactly.
+2. If this code repeats from an external caller, check the audit log — the
+   rejection is audited like every other staging-maintenance outcome.
 
 ### `OKK-MDL-STAGING-ID-INVALID` (422)
 

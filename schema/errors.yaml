@@ -315,6 +315,16 @@ errors:
     runbook: docs/runbooks/model-staging-cleanup.md
     requirement: "RT-MOD-003/009, SEC-007 (design §8/§9)"
 
+  - code: OKK-MDL-STAGING-REQUEST-MALFORMED
+    severity: warn
+    component: MDL
+    explanation: "A staging maintenance request body was not valid JSON for the endpoint, or carried fields the endpoint does not define, so the request was rejected before any staging state was touched."
+    remediation: "Re-send the request with a JSON body matching the endpoint schema (for staging removal, an explicit confirm set to true and no unknown fields); the rejected request changed nothing."
+    kb: OKK-KB-0040
+    http: 400
+    runbook: docs/runbooks/model-staging-cleanup.md
+    requirement: "RT-MOD-009, SEC-005 (design §8 step 3)"
+
   - code: OKK-MDL-STAGING-ABSENT
     severity: error
     component: MDL
