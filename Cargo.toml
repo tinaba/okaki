@@ -12,6 +12,7 @@ members = [
     "crates/config",
     "crates/paths",
     "crates/plan-digest",
+    "crates/precheck",
     "crates/proto",
     "crates/supervisor",
 ]

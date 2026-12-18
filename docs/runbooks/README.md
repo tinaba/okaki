@@ -15,6 +15,7 @@ fails if any referenced runbook is missing, if a runbook is orphaned, or if an
 | [engine-crash-hang.md](engine-crash-hang.md) | `OKK-ENG-CRASH`, `OKK-ENG-HANG` |
 | [queue-overload.md](queue-overload.md) | `OKK-SRV-OVERLOADED` |
 | [model-gguf-rejected.md](model-gguf-rejected.md) | `OKK-MDL-GGUF-NOT-GGUF`, `OKK-MDL-GGUF-MALFORMED`, `OKK-MDL-GGUF-TOO-LARGE` |
+| [model-precheck-rejected.md](model-precheck-rejected.md) | `OKK-MDL-CAPACITY-INSUFFICIENT`, `OKK-MDL-FORMAT-UNSUPPORTED`, `OKK-MDL-LICENSE-UNDECLARED`, `OKK-MDL-GATE-ACCEPTANCE-REQUIRED` |
 | [admission-dry-run-rejected.md](admission-dry-run-rejected.md) | `OKK-ADM-0002` |
 | [admission-history-storage.md](admission-history-storage.md) | `OKK-ADM-0003`, `OKK-ADM-0004` |
 | [sec-path-escape.md](sec-path-escape.md) | `OKK-SEC-0103` |
