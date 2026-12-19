@@ -132,6 +132,37 @@ class IBackend {
   virtual SeamError copy_host_to_device(const void* src, std::size_t bytes,
                                         IDeviceBuffer& dst, std::size_t dst_offset) noexcept = 0;
 
+  /// Queue a host-to-device copy on `copy_stream` (design §7: hybrid plans
+  /// move activations on a dedicated copy stream so CPU-layer compute can
+  /// overlap transfers; RT-MEM-002 — weights never ride this path per token).
+  /// `src` must stay valid until the stream's next synchronization point.
+  /// Adapters without queued-copy support report kUnsupported and callers
+  /// must fail closed — there is no silent synchronous fallback.
+  virtual SeamError enqueue_copy_host_to_device(const void* src, std::size_t bytes,
+                                                IDeviceBuffer& dst, std::size_t dst_offset,
+                                                IStream& copy_stream) noexcept {
+    (void)src;
+    (void)bytes;
+    (void)dst;
+    (void)dst_offset;
+    (void)copy_stream;
+    return SeamError::kUnsupported;
+  }
+
+  /// Queue a device-to-host copy on `copy_stream`. `dst` must stay valid
+  /// until the stream's next synchronization point. Same fail-closed contract
+  /// as `enqueue_copy_host_to_device`.
+  virtual SeamError enqueue_copy_device_to_host(const IDeviceBuffer& src, std::size_t src_offset,
+                                                void* dst, std::size_t bytes,
+                                                IStream& copy_stream) noexcept {
+    (void)src;
+    (void)src_offset;
+    (void)dst;
+    (void)bytes;
+    (void)copy_stream;
+    return SeamError::kUnsupported;
+  }
+
   virtual SeamError create_stream(std::unique_ptr<IStream>& out) noexcept = 0;
   virtual SeamError create_event(std::unique_ptr<IEvent>& out) noexcept = 0;
 

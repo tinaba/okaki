@@ -37,13 +37,21 @@ struct MockBackendStats {
   std::size_t live_device_buffers = 0;
   std::size_t live_pinned_buffers = 0;
   std::size_t host_to_device_bytes = 0;
+  /// Bytes moved through the queued (copy-stream) primitives; kept separate
+  /// from `host_to_device_bytes` so tests can prove weights never ride the
+  /// activation path (RT-MEM-002).
+  std::size_t queued_host_to_device_bytes = 0;
+  std::size_t queued_device_to_host_bytes = 0;
+  std::size_t queued_copy_ops = 0;
   std::size_t synchronize_calls = 0;
   std::size_t gemm_calls = 0;
   std::size_t gemm_cache_hits = 0;
   std::size_t gemm_cache_misses = 0;
 };
 
-class MockBackend final : public IBackend {
+// Not final: focused tests may derive narrow doubles (for example a backend
+// without queued-copy support) while reusing the mock's resource accounting.
+class MockBackend : public IBackend {
  public:
   explicit MockBackend(MockBackendConfig config = {}) noexcept;
   ~MockBackend() override;
@@ -60,6 +68,11 @@ class MockBackend final : public IBackend {
 
   SeamError copy_host_to_device(const void* src, std::size_t bytes,
                                 IDeviceBuffer& dst, std::size_t dst_offset) noexcept override;
+
+  SeamError enqueue_copy_host_to_device(const void* src, std::size_t bytes, IDeviceBuffer& dst,
+                                        std::size_t dst_offset, IStream& copy_stream) noexcept override;
+  SeamError enqueue_copy_device_to_host(const IDeviceBuffer& src, std::size_t src_offset, void* dst,
+                                        std::size_t bytes, IStream& copy_stream) noexcept override;
 
   SeamError create_stream(std::unique_ptr<IStream>& out) noexcept override;
   SeamError create_event(std::unique_ptr<IEvent>& out) noexcept override;
