@@ -1,0 +1,12 @@
+[package]
+name = "okaki-precheck"
+description = "Model-acquisition PRECHECK evaluation: size/capacity, format, license, gated-model operator acceptance (PR-058; RT-MOD-002, PM-01, design §8.2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+okaki-errors = { path = "../errors", package = "errors", version = "0.0.0" }
+serde = { workspace = true }
+thiserror = { workspace = true }

@@ -32,6 +32,9 @@ class LifecycleServiceImpl final : public v1::Lifecycle::Service {
                            const v1::HandshakeRequest* request,
                            v1::HandshakeResponse* reply) override;
     // Load binds the admitted plan to the single generation slot (PR-041).
+    // Per OD-12 (design §16, issue #190) the request must carry the model
+    // locator (registry ID + file SHA-256 + resolved path); a missing,
+    // malformed, or digest-mismatching locator fails closed before binding.
     // Weight provisioning lands with a later M5 PR; the binding itself is
     // the fail-closed gate every generation path checks.
     grpc::Status Load(grpc::ServerContext* context, const v1::LoadRequest* request,

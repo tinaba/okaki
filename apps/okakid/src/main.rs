@@ -14,13 +14,16 @@ use okaki_admission_planner::{
     evaluate_plan, rfc3339_utc, AdmissionPlan, AdvisoryWarning, DryRunRequest,
 };
 use okaki_config::{load_default, validate_bind, RootConfig};
+use okaki_precheck::{
+    evaluate as evaluate_precheck, GateAcceptance, PrecheckFinding, PrecheckReport, PrecheckRequest,
+};
 use okaki_proto::engine::v1::EngineState;
 use okaki_staging::{StagingArea, StagingEntry, StagingError};
 use okaki_supervisor::{
     now_unix_ms, AuditSink, EngineStatus, Supervisor, SupervisorConfig, SupervisorPhase,
 };
 use plan_history::{AppliedAdmission, PlanHistoryStore, PlanSummary};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -64,6 +67,17 @@ struct AppState {
 #[derive(Clone)]
 struct AdmissionState {
     store: Arc<Mutex<PlanHistoryStore>>,
+    audit: Arc<Mutex<AuditStore>>,
+}
+
+/// Model-acquisition PRECHECK surface state (PR-058, design §8): declared
+/// metadata evaluation, plus the durable store of gated-model operator
+/// acceptances whose audit trail is the verification source. No supervisor,
+/// registry, network, or filesystem handle: PRECHECK never starts a
+/// download.
+#[derive(Clone)]
+struct ModelSurfaceState {
+    models: Arc<Mutex<ModelStore>>,
     audit: Arc<Mutex<AuditStore>>,
 }
 
@@ -198,6 +212,92 @@ impl AuditStore {
         ).map_err(|e| OkakiError::new(ErrorCode(codes::OKK_CPV_0001), format!("failed to append audit record: {e}")))?;
 
         Ok(())
+    }
+}
+
+/// Durable store for gated-model operator acceptances (PR-058, PM-01). An
+/// acceptance row is written only together with its `models.accept_gate`
+/// audit entry; PRECHECK consults this store so an acceptance is verified
+/// against an audited record rather than trusted from the request body.
+/// Like the audit store, opening is fail-closed.
+struct ModelStore {
+    connection: Connection,
+}
+
+impl ModelStore {
+    fn open(path: &PathBuf) -> Result<Self, OkakiError> {
+        let connection = Connection::open(path).map_err(|e| {
+            OkakiError::new(
+                ErrorCode(codes::OKK_CPV_0001),
+                format!("failed to open model store at {}: {e}", path.display()),
+            )
+        })?;
+
+        connection
+            .execute_batch(
+                r#"
+            CREATE TABLE IF NOT EXISTS gate_acceptance (
+                acceptance_id TEXT PRIMARY KEY,
+                source_ref TEXT NOT NULL,
+                accepted_by TEXT NOT NULL,
+                accepted_at_unix_ms INTEGER NOT NULL
+            );
+            "#,
+            )
+            .map_err(|e| {
+                OkakiError::new(
+                    ErrorCode(codes::OKK_CPV_0001),
+                    format!("failed to create model-store schema: {e}"),
+                )
+            })?;
+
+        Ok(Self { connection })
+    }
+
+    /// Records an operator acceptance for a gated model (PR-058, PM-01).
+    fn record_acceptance(&self, acceptance: &GateAcceptance) -> Result<(), OkakiError> {
+        self.connection
+            .execute(
+                "INSERT OR REPLACE INTO gate_acceptance (acceptance_id, source_ref, accepted_by, accepted_at_unix_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    acceptance.acceptance_id,
+                    acceptance.source_ref,
+                    acceptance.accepted_by,
+                    acceptance.accepted_at_unix_ms as i64
+                ],
+            )
+            .map_err(|e| {
+                OkakiError::new(
+                    ErrorCode(codes::OKK_CPV_0001),
+                    format!("failed to persist gate acceptance: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    fn get_acceptance(&self, acceptance_id: &str) -> Result<Option<GateAcceptance>, OkakiError> {
+        self.connection
+            .query_row(
+                "SELECT acceptance_id, source_ref, accepted_by, accepted_at_unix_ms FROM gate_acceptance WHERE acceptance_id = ?1",
+                params![acceptance_id],
+                |row| {
+                    Ok(GateAcceptance {
+                        acceptance_id: row.get(0)?,
+                        source_ref: row.get(1)?,
+                        accepted_by: row.get(2)?,
+                        accepted_at_unix_ms: row.get::<_, i64>(3)?
+                            .try_into()
+                            .unwrap_or(u64::MAX),
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| {
+                OkakiError::new(
+                    ErrorCode(codes::OKK_CPV_0001),
+                    format!("failed to read gate acceptance: {e}"),
+                )
+            })
     }
 }
 
@@ -911,6 +1011,317 @@ fn admission_router(services: AdmissionState) -> Router {
         .with_state(services)
 }
 
+/// Model-acquisition PRECHECK surface (PR-058, design §8): the deterministic
+/// pre-download gate and the audited gated-model acknowledgment (PM-01).
+/// Both endpoints append a hash-chained audit record; the precheck endpoint
+/// never starts a download, so nothing here touches the network or the
+/// filesystem beyond the acceptance store.
+fn model_router(services: ModelSurfaceState) -> Router {
+    Router::new()
+        .route("/precheck", post(admin_model_precheck))
+        .route("/gate-acceptance", post(admin_model_gate_acceptance))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            MAX_ADM_APPLY_BODY_BYTES,
+        ))
+        .with_state(services)
+}
+
+/// Loopback JSON-only guard for the model-acquisition surface (PR-058
+/// review, SEC-005): require `Content-Type: application/json` and reject a
+/// non-loopback `Origin`. A browser form post cannot carry a JSON content
+/// type without a CORS preflight that this loopback-only service never
+/// answers, and any fetch that carries an `Origin` must be same-machine, so
+/// operator consent cannot be forged cross-origin. Non-browser callers
+/// (okakictl) send explicit JSON and are unaffected.
+fn ensure_local_json_request(
+    headers: &axum::http::HeaderMap,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    use axum::http::header::{CONTENT_TYPE, ORIGIN};
+    let deny = |message: String| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message,
+            }),
+        )
+    };
+    let is_json_media_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| {
+            // RFC 9110 §8.3.1: the media type itself is case-insensitive and
+            // may carry parameters after `;` (e.g. `application/json;
+            // charset=utf-8`). Only the type token is compared; parameters
+            // cannot smuggle a form encoding past this guard.
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+        });
+    if !is_json_media_type {
+        return Err(deny(
+            "this endpoint requires Content-Type: application/json".to_string(),
+        ));
+    }
+    if let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        let host = origin
+            .split("://")
+            .nth(1)
+            .map(|rest| {
+                if let Some(stripped) = rest.strip_prefix('[') {
+                    stripped.split(']').next().unwrap_or_default().to_string()
+                } else {
+                    rest.split(':').next().unwrap_or_default().to_string()
+                }
+            })
+            .unwrap_or_default();
+        if !["127.0.0.1", "::1", "localhost"].contains(&host.as_str()) {
+            return Err(deny(
+                "cross-origin requests are rejected on the loopback-only control plane".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// One PRECHECK evaluation (design §8 step 2, RT-MOD-002). Malformed bodies
+/// are 422 with OKK-CPV-0001; an evaluation outcome is never an HTTP error —
+/// a rejection is a 200 report whose `findings`/`rejection_code` carry the
+/// registry codes. Every evaluation is audited pass or reject.
+async fn admin_model_precheck(
+    State(services): State<ModelSurfaceState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<PrecheckResponse>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
+    let req: PrecheckBody = serde_json::from_slice(&body).map_err(|err| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: format!("invalid request body: {err}"),
+            }),
+        )
+    })?;
+
+    // A named acceptance is verified against the audited store; a body that
+    // embeds acceptance fields directly is not accepted (no self-issued
+    // acceptance, PM-01).
+    let mut acceptance = None;
+    if let Some(id) = req.acceptance_id.as_deref() {
+        acceptance = Some(
+            services
+                .models
+                .lock()
+                .unwrap()
+                .get_acceptance(id)
+                .map_err(|err| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiError {
+                            code: err.code.get(),
+                            message: err.message.clone(),
+                        }),
+                    )
+                })?
+                .ok_or((
+                    StatusCode::CONFLICT,
+                    Json(ApiError {
+                        code: codes::OKK_MDL_GATE_ACCEPTANCE_REQUIRED,
+                        message: format!("gate acceptance `{id}` was not found in the model store"),
+                    }),
+                ))?,
+        );
+    }
+
+    let report = evaluate_precheck(&req.request, acceptance.as_ref());
+    let response = PrecheckResponse::from_report(report);
+
+    let detail = if response.passed {
+        "precheck passed".to_string()
+    } else {
+        response
+            .findings
+            .iter()
+            .map(|f| format!("{}: {}", f.code, f.detail))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let _ = services.audit.lock().unwrap().record(
+        "operator",
+        "models.precheck",
+        &req.request.source_ref,
+        if response.passed {
+            "passed"
+        } else {
+            "rejected"
+        },
+        None,
+        Some(&detail),
+    );
+
+    Ok(Json(response))
+}
+
+/// Records an operator's explicit acceptance of a gated model's terms
+/// (PM-01): the audit entry and the store row are written together, and the
+/// returned `acceptance_id` is the only handle PRECHECK honors. The
+/// timestamp is minted here so the audit record and the store cannot drift.
+async fn admin_model_gate_acceptance(
+    State(services): State<ModelSurfaceState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<GateAcceptanceResponse>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
+    let req: GateAcceptanceBody = serde_json::from_slice(&body).map_err(|err| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: format!("invalid request body: {err}"),
+            }),
+        )
+    })?;
+    if req.source_ref.trim().is_empty() || req.accepted_by.trim().is_empty() {
+        let _ = services.audit.lock().unwrap().record(
+            "operator",
+            "models.accept_gate",
+            &req.source_ref,
+            "rejected",
+            None,
+            Some("source_ref and accepted_by are required"),
+        );
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: "source_ref and accepted_by are required".to_string(),
+            }),
+        ));
+    }
+
+    let acceptance = GateAcceptance {
+        acceptance_id: format!("acc-{}", Uuid::new_v4()),
+        source_ref: req.source_ref.clone(),
+        accepted_by: req.accepted_by.clone(),
+        accepted_at_unix_ms: now_unix_ms(),
+    };
+
+    // Audit-first, fail-closed (PR-058 review): the acceptance id is only
+    // returned once the hash-chained audit entry exists. A failed store
+    // write is corrected by an appended `rejected` entry, so the trail can
+    // never claim an acceptance that was not committed.
+    if let Err(err) = services.audit.lock().unwrap().record(
+        "operator",
+        "models.accept_gate",
+        &req.source_ref,
+        "recorded",
+        None,
+        Some(&format!(
+            "operator {} accepted gated terms; acceptance {}",
+            req.accepted_by, acceptance.acceptance_id
+        )),
+    ) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: format!(
+                    "audit append failed; acceptance was not recorded: {}",
+                    err.message
+                ),
+            }),
+        ));
+    }
+
+    if let Err(err) = services
+        .models
+        .lock()
+        .unwrap()
+        .record_acceptance(&acceptance)
+    {
+        let _ = services.audit.lock().unwrap().record(
+            "operator",
+            "models.accept_gate",
+            &req.source_ref,
+            "rejected",
+            None,
+            Some(&format!(
+                "store write failed; acceptance {} was not recorded ({})",
+                acceptance.acceptance_id, err.message
+            )),
+        );
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                code: err.code.get(),
+                message: format!("failed to persist acceptance: {}", err.message),
+            }),
+        ));
+    }
+
+    Ok(Json(GateAcceptanceResponse {
+        acceptance_id: acceptance.acceptance_id,
+        source_ref: acceptance.source_ref,
+    }))
+}
+
+/// The operator input for one PRECHECK evaluation (PR-058). Mirrors the
+/// precheck crate's request; the optional `acceptance_id` names a previously
+/// audited acceptance that PRECHECK verifies in the model store. The body
+/// parses into this concrete schema only — no polymorphic or trait-object
+/// serde target — and the route is size-bounded by `DefaultBodyLimit`
+/// (`MAX_ADM_APPLY_BODY_BYTES`); `PrecheckRequest` carries
+/// `deny_unknown_fields`, so the nested schema stays closed. The wrapper
+/// itself cannot carry `deny_unknown_fields` because `flatten` collects
+/// unrecognized keys into a catch-all map; that residual map accepts only
+/// plain JSON values and is dropped after parsing (CodeQL
+/// `rust/unsafe-deserialization` hardening).
+#[derive(Deserialize)]
+struct PrecheckBody {
+    #[serde(flatten)]
+    request: PrecheckRequest,
+    #[serde(default)]
+    acceptance_id: Option<String>,
+}
+
+/// The gated-model acknowledgment the operator submits through the audited
+/// CLI/console flow (PM-01). Credentials are never part of this body or the
+/// audit record (RT-MOD-010, SEC-005).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GateAcceptanceBody {
+    source_ref: String,
+    accepted_by: String,
+}
+
+#[derive(Serialize)]
+struct GateAcceptanceResponse {
+    acceptance_id: String,
+    source_ref: String,
+}
+
+/// The precheck result as returned and audited: the report plus the code
+/// the transport surface reports (first finding, when rejected).
+#[derive(Serialize)]
+struct PrecheckResponse {
+    passed: bool,
+    findings: Vec<PrecheckFinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejection_code: Option<String>,
+}
+
+impl PrecheckResponse {
+    fn from_report(report: PrecheckReport) -> Self {
+        Self {
+            passed: report.passed,
+            rejection_code: okaki_precheck::primary_rejection_code(&report),
+            findings: report.findings,
+        }
+    }
+}
+
 /// Maps a staging-crate error onto its registry HTTP mapping (RT-MOD-003,
 /// RT-MOD-009): id-shape failures 422, absent entries 404, corrupt
 /// state 409, I/O failure 500 — all carrying the registry code.
@@ -1108,10 +1519,15 @@ fn staging_router(services: StagingState) -> Router {
 fn app_router(
     state: AppState,
     plan_history: Arc<Mutex<PlanHistoryStore>>,
+    model_store: ModelStore,
     staging_area: Arc<Mutex<StagingArea>>,
 ) -> Router {
     let admission = AdmissionState {
         store: plan_history,
+        audit: state.audit.clone(),
+    };
+    let models = ModelSurfaceState {
+        models: Arc::new(Mutex::new(model_store)),
         audit: state.audit.clone(),
     };
     let staging = StagingState {
@@ -1127,6 +1543,7 @@ fn app_router(
         .route("/admin/v1/engine/reset", post(admin_engine_reset))
         .with_state(state)
         .nest("/admin/v1/admission", admission_router(admission))
+        .nest("/admin/v1/models", model_router(models))
         .nest("/admin/v1/staging", staging_router(staging))
         .layer(middleware::from_fn(correlation_id_middleware))
 }
@@ -1295,6 +1712,17 @@ async fn run() -> Result<(), OkakiError> {
         supervisor: supervisor.clone(),
     };
 
+    // Gated-model acceptance store (PR-058): opened fail-closed next to the
+    // audit store so the precheck surface never serves without its
+    // verification source.
+    let model_store = Arc::new(Mutex::new(ModelStore::open(
+        &default_state_dir().join("model-store.db"),
+    )?));
+    let model_store = Arc::into_inner(model_store)
+        .expect("the model store has no other owners at serve time")
+        .into_inner()
+        .expect("the model store lock is free at serve time");
+
     // Content-addressed staging area (design §8 step 3): opened before the
     // listener so a control plane that cannot maintain its staging area
     // fails closed rather than accepting downloads it cannot track.
@@ -1322,7 +1750,7 @@ async fn run() -> Result<(), OkakiError> {
 
     axum::serve(
         listener,
-        app_router(state, plan_history, staging_area).into_make_service(),
+        app_router(state, plan_history, model_store, staging_area).into_make_service(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await
@@ -2607,5 +3035,368 @@ mod tests {
         let (status, payload) = get_json(router, "/admin/v1/admission/applied").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(payload["code"], "OKK-ADM-0004");
+    }
+
+    // --- PR-058: model PRECHECK + gated acceptance surface ---
+
+    /// Model surface nested at its production prefix, with fresh in-memory
+    /// model store and audit store, for full-URI tests (PR-058).
+    fn model_test_router() -> (Router, Arc<Mutex<AuditStore>>, Arc<Mutex<ModelStore>>) {
+        let audit = Arc::new(Mutex::new(
+            AuditStore::open(&PathBuf::from(":memory:")).expect("in-memory audit store"),
+        ));
+        let models = Arc::new(Mutex::new(
+            ModelStore::open(&PathBuf::from(":memory:")).expect("in-memory model store"),
+        ));
+        let router = Router::new().nest(
+            "/admin/v1/models",
+            model_router(ModelSurfaceState {
+                models: models.clone(),
+                audit: audit.clone(),
+            }),
+        );
+        (router, audit, models)
+    }
+
+    fn precheck_body() -> serde_json::Value {
+        serde_json::json!({
+            "source_ref": "hf:owner/model@main",
+            "expected_size_bytes": 12_000_000_000u64,
+            "free_capacity_bytes": 24_000_000_000u64,
+            "declared_format": "gguf",
+            "declared_license": "mit",
+            "gated": false
+        })
+    }
+
+    async fn post_models(
+        router: Router,
+        route: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let response = router
+            .oneshot(
+                axum::http::Request::post(route)
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let value = serde_json::from_slice(&bytes).unwrap();
+        (status, value)
+    }
+
+    fn audit_operations(audit: &Arc<Mutex<AuditStore>>) -> Vec<(String, String)> {
+        let store = audit.lock().unwrap();
+        let mut stmt = store
+            .connection
+            .prepare("SELECT operation, result FROM audit ORDER BY seq")
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn precheck_passes_a_fully_declared_request_and_audits_it() {
+        let (router, audit, _models) = model_test_router();
+        let (status, body) =
+            post_models(router, "/admin/v1/models/precheck", precheck_body()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["passed"], true);
+        assert!(body["rejection_code"].is_null());
+        assert_eq!(body["findings"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            audit_operations(&audit),
+            vec![("models.precheck".to_string(), "passed".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn precheck_reports_every_failing_gate_and_audits_the_rejection() {
+        let (router, audit, _models) = model_test_router();
+        let mut body = precheck_body();
+        body["gated"] = serde_json::json!(true);
+        body["declared_format"] = serde_json::json!("safetensors");
+        body["declared_license"] = serde_json::json!(null);
+        let (status, payload) = post_models(router, "/admin/v1/models/precheck", body).await;
+        // A rejection is a 200 report, not an HTTP error.
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(payload["passed"], false);
+        let codes: Vec<&str> = payload["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            codes,
+            vec![
+                "OKK-MDL-FORMAT-UNSUPPORTED",
+                "OKK-MDL-LICENSE-UNDECLARED",
+                "OKK-MDL-GATE-ACCEPTANCE-REQUIRED",
+            ]
+        );
+        assert_eq!(payload["rejection_code"], "OKK-MDL-FORMAT-UNSUPPORTED");
+        assert_eq!(
+            audit_operations(&audit),
+            vec![("models.precheck".to_string(), "rejected".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn precheck_rejects_malformed_bodies_with_the_config_code() {
+        let (router, _audit, _models) = model_test_router();
+        let (status, payload) =
+            post_models(router, "/admin/v1/models/precheck", serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["code"], "OKK-CPV-0001");
+    }
+
+    #[tokio::test]
+    async fn precheck_rejects_unknown_nested_fields_in_the_request_body() {
+        let (router, _audit, _models) = model_test_router();
+        // Unknown top-level keys are absorbed by the `flatten` catch-all map
+        // and dropped before the schema is used; the request still parses.
+        let mut body = precheck_body();
+        body["unexpected_field"] = serde_json::json!("value");
+        let (status, _payload) =
+            post_models(router.clone(), "/admin/v1/models/precheck", body).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Unknown keys alongside a malformed nested field must fail closed.
+        let mut nested = precheck_body();
+        nested["source_ref"] = serde_json::json!({ "inner": "hf:owner/model@main" });
+        nested["unexpected_nested"] = serde_json::json!("value");
+        let (status, payload) = post_models(router, "/admin/v1/models/precheck", nested).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["code"], "OKK-CPV-0001");
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_is_audited_and_persisted() {
+        let (router, audit, models) = model_test_router();
+        let (status, body) = post_models(
+            router,
+            "/admin/v1/models/gate-acceptance",
+            serde_json::json!({
+                "source_ref": "hf:owner/gated@main",
+                "accepted_by": "operator"
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let id = body["acceptance_id"].as_str().unwrap();
+        assert!(id.starts_with("acc-"));
+        let stored = models.lock().unwrap().get_acceptance(id).unwrap();
+        assert_eq!(
+            stored.expect("stored acceptance").source_ref,
+            "hf:owner/gated@main"
+        );
+        assert_eq!(
+            audit_operations(&audit),
+            vec![("models.accept_gate".to_string(), "recorded".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_requires_both_fields() {
+        let (router, _audit, _models) = model_test_router();
+        // A missing field fails deserialization (422), fail-closed.
+        let (status, payload) = post_models(
+            router.clone(),
+            "/admin/v1/models/gate-acceptance",
+            serde_json::json!({ "source_ref": "hf:owner/gated@main" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(payload["code"], "OKK-CPV-0001");
+        // Empty values are audited rejections (400).
+        let (status, payload) = post_models(
+            router,
+            "/admin/v1/models/gate-acceptance",
+            serde_json::json!({ "source_ref": "", "accepted_by": "operator" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(payload["code"], "OKK-CPV-0001");
+    }
+
+    #[tokio::test]
+    async fn precheck_honors_only_audited_acceptances_bound_to_the_source() {
+        let (router, _audit, models) = model_test_router();
+
+        // An unknown acceptance id is rejected, not silently ignored.
+        let mut body = precheck_body();
+        body["gated"] = serde_json::json!(true);
+        body["acceptance_id"] = serde_json::json!("acc-missing");
+        let (status, payload) =
+            post_models(router.clone(), "/admin/v1/models/precheck", body.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(payload["code"], "OKK-MDL-GATE-ACCEPTANCE-REQUIRED");
+
+        // An acceptance for another model does not unlock this request.
+        models
+            .lock()
+            .unwrap()
+            .record_acceptance(&GateAcceptance {
+                acceptance_id: "acc-other".into(),
+                source_ref: "hf:other/model@main".into(),
+                accepted_by: "operator".into(),
+                accepted_at_unix_ms: 1_700_000_000_000,
+            })
+            .unwrap();
+        body["acceptance_id"] = serde_json::json!("acc-other");
+        let (status, payload) =
+            post_models(router.clone(), "/admin/v1/models/precheck", body.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(payload["passed"], false);
+        assert_eq!(
+            payload["rejection_code"],
+            "OKK-MDL-GATE-ACCEPTANCE-REQUIRED"
+        );
+
+        // The matching acceptance unlocks it.
+        models
+            .lock()
+            .unwrap()
+            .record_acceptance(&GateAcceptance {
+                acceptance_id: "acc-match".into(),
+                source_ref: "hf:owner/model@main".into(),
+                accepted_by: "operator".into(),
+                accepted_at_unix_ms: 1_700_000_000_000,
+            })
+            .unwrap();
+        body["acceptance_id"] = serde_json::json!("acc-match");
+        let (status, payload) = post_models(router, "/admin/v1/models/precheck", body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(payload["passed"], true);
+    }
+
+    /// Posts to a model route with explicit header control (PR-058 review:
+    /// loopback JSON-only guard tests).
+    async fn post_models_with_headers(
+        router: Router,
+        route: &str,
+        headers: &[(&str, &str)],
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = axum::http::Request::post(route);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let response = router
+            .oneshot(
+                builder
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_rejects_non_json_content_type() {
+        let (router, audit, _models) = model_test_router();
+        let (status, _) = post_models_with_headers(
+            router,
+            "/admin/v1/models/gate-acceptance",
+            &[("content-type", "application/x-www-form-urlencoded")],
+            serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // Nothing was accepted or audited.
+        assert!(audit_operations(&audit).is_empty());
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_json_media_type_is_case_and_parameter_tolerant() {
+        let (router, _audit, _models) = model_test_router();
+        // RFC 9110: the media type token is case-insensitive and may carry
+        // parameters; both spellings are ordinary operator clients.
+        for content_type in [
+            "Application/JSON",
+            "APPLICATION/JSON",
+            "application/json; charset=utf-8",
+            "application/json ;charset=UTF-8",
+        ] {
+            let (status, payload) = post_models_with_headers(
+                router.clone(),
+                "/admin/v1/models/gate-acceptance",
+                &[("content-type", content_type)],
+                serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{content_type}");
+            assert!(payload["acceptance_id"].is_string(), "{content_type}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_rejects_lookalike_json_media_types() {
+        let (router, audit, _models) = model_test_router();
+        // A parameter or suffix cannot smuggle a non-JSON type past the
+        // guard: only the exact type token counts.
+        for content_type in [
+            "application/jsonp",
+            "text/json",
+            "application/jsonx; charset=utf-8",
+            "application/xml; type=json",
+        ] {
+            let (status, _) = post_models_with_headers(
+                router.clone(),
+                "/admin/v1/models/gate-acceptance",
+                &[("content-type", content_type)],
+                serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{content_type}");
+        }
+        assert!(audit_operations(&audit).is_empty());
+    }
+
+    #[tokio::test]
+    async fn gate_acceptance_rejects_cross_origin_requests() {
+        let (router, audit, _models) = model_test_router();
+        let (status, _) = post_models_with_headers(
+            router.clone(),
+            "/admin/v1/models/gate-acceptance",
+            &[
+                ("content-type", "application/json"),
+                ("origin", "https://evil.example"),
+            ],
+            serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(audit_operations(&audit).is_empty());
+
+        // A loopback origin is still accepted.
+        let (status, payload) = post_models_with_headers(
+            router.clone(),
+            "/admin/v1/models/gate-acceptance",
+            &[
+                ("content-type", "application/json"),
+                ("origin", "http://127.0.0.1:7833"),
+            ],
+            serde_json::json!({"source_ref": "hf:owner/model@main", "accepted_by": "operator"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(payload["acceptance_id"].is_string());
     }
 }
