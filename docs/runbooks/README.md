@@ -25,6 +25,7 @@ fails if any referenced runbook is missing, if a runbook is orphaned, or if an
 | [sec-path-escape.md](sec-path-escape.md) | `OKK-SEC-0103` |
 | [chat-template-rejected.md](chat-template-rejected.md) | `OKK-TPL-UNSUPPORTED`, `OKK-TPL-LIMIT`, `OKK-TPL-MALFORMED` |
 | [model-registration-rejected.md](model-registration-rejected.md) | `OKK-MDL-REG-MANIFEST-INVALID`, `OKK-MDL-REG-FILE-ABSENT`, `OKK-MDL-REG-DIGEST-MISMATCH`, `OKK-MDL-REG-CONFLICT`, `OKK-MDL-REG-IO` |
+| [model-summary-cache.md](model-summary-cache.md) | `OKK-MDL-SUMMARY-INVALID` |
 | [model-staging-cleanup.md](model-staging-cleanup.md) | `OKK-MDL-STAGING-ID-INVALID`, `OKK-MDL-STAGING-ABSENT`, `OKK-MDL-STAGING-CORRUPT` |
 | [credential-intake.md](credential-intake.md) | `OKK-CRED-CONFIG-KEY`, `OKK-CRED-MISSING`, `OKK-CRED-BEARER-REUSED` |
 | [quarantine.md](quarantine.md) | operational state (design §7.2.6) |

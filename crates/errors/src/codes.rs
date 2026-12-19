@@ -55,6 +55,7 @@ pub const OKK_CRED_CONFIG_KEY: &str = "OKK-CRED-CONFIG-KEY";
 pub const OKK_CRED_MISSING: &str = "OKK-CRED-MISSING";
 pub const OKK_CRED_BEARER_REUSED: &str = "OKK-CRED-BEARER-REUSED";
 pub const OKK_SRV_KV_OWNERSHIP: &str = "OKK-SRV-KV-OWNERSHIP";
+pub const OKK_MDL_SUMMARY_INVALID: &str = "OKK-MDL-SUMMARY-INVALID";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -108,6 +109,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_CRED_MISSING,
     OKK_CRED_BEARER_REUSED,
     OKK_SRV_KV_OWNERSHIP,
+    OKK_MDL_SUMMARY_INVALID,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -611,5 +613,15 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0049",
         http: 500,
         runbook: "docs/runbooks/kv-cache-ownership.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-SUMMARY-INVALID",
+        severity: "error",
+        component: "MDL",
+        explanation: "The engine-reported model summary was rejected by the registration summary cache: a required geometry field is zero, the architecture name is empty or oversized, or the summary was presented for a model ID that is not registered READY.",
+        remediation: "Fail closed; the summary is never partially cached. Re-run the engine parse that produces the summary (or the acquisition step that reports it) and retry the cache write; admission keeps refusing to serve inputs from an absent cache entry until a valid summary is stored.",
+        kb: "OKK-KB-0050",
+        http: 422,
+        runbook: "docs/runbooks/model-summary-cache.md",
     },
 ];

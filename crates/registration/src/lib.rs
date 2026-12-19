@@ -14,6 +14,13 @@
 //! The crate is transport-free (no HTTP, no downloader): it consumes an
 //! already-staged directory and a validated manifest, so the M8 acquisition
 //! orchestrator can wire it without dragging in transport dependencies.
+//!
+//! The registry also owns the **registration-time model summary cache**
+//! (design §3.1, §16 OD-7): the engine's full-parse owner reports the
+//! immutable model geometry once, the cache stores it under the registered
+//! model ID, and admission dry runs read it by indexed lookup so the
+//! NFR-P-007 budget (≤10 s for an indexed local manifest) is reachable
+//! without re-parsing the GGUF at admission time (RT-ADM-002).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -28,6 +35,9 @@ use sha2::{Digest, Sha256};
 
 /// Maximum accepted length of a model ID (single path component).
 pub const MODEL_ID_MAX_LEN: usize = 128;
+
+/// Maximum accepted length of the summary architecture name (RT-ADM-002).
+pub const MODEL_SUMMARY_ARCH_MAX_LEN: usize = 128;
 
 /// One verified file entry of a ready manifest (RT-MOD-011).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +91,44 @@ pub struct RegisteredModel {
     pub registered_at_unix_ms: u64,
 }
 
+/// The immutable model geometry the engine's full-parse owner reports once
+/// and the registry caches at registration time (design §3.1, §16 OD-7;
+/// RT-ADM-002). These are the admission planner's model-derived inputs that
+/// the ready manifest does not carry; KV-bytes-per-slot is deliberately
+/// *not* part of the summary because it depends on the selected runtime
+/// policy and is computed admission-side.
+///
+/// Like the manifest, the summary digest is the SHA-256 of the canonical
+/// JSON serialization, so field order is part of the identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSummary {
+    /// Architecture family reported by the parse, e.g. `llama`.
+    pub architecture: String,
+    /// Number of transformer blocks (layers).
+    pub block_count: u32,
+    /// Embedding dimension.
+    pub embedding_length: u32,
+    /// Vocabulary size.
+    pub vocabulary_size: u32,
+    /// Trained context length in tokens.
+    pub context_length: u32,
+    /// Weight bytes in the transformer blocks.
+    pub per_layer_weight_bytes: u64,
+    /// Weight bytes outside the blocks (embeddings, output head, ...);
+    /// zero is legitimate for purely block-weighted layouts.
+    pub non_layer_weight_bytes: u64,
+}
+
+/// A cached summary row as stored in the registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedSummary {
+    /// The registered (canonical) model ID this summary belongs to.
+    pub model_id: String,
+    pub summary: ModelSummary,
+    pub summary_digest: String,
+    pub cached_at_unix_ms: u64,
+}
+
 /// Fail-closed registration errors; each maps to a registry code.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RegistrationError {
@@ -98,6 +146,14 @@ pub enum RegistrationError {
     /// The model ID is already `READY` with a different manifest.
     #[error("model {model_id} is already registered with a different manifest")]
     Conflict { model_id: String },
+    /// The engine-reported model summary is malformed, or was presented for
+    /// a model ID that is not registered READY (RT-ADM-002, OD-7).
+    #[error("model summary rejected: {detail}")]
+    SummaryInvalid { detail: String },
+    /// A different summary is already cached for the model ID; model
+    /// geometry is immutable per registered model, so re-acquire instead.
+    #[error("model {model_id} already has a cached summary with different geometry")]
+    SummaryConflict { model_id: String },
     /// A storage failure (filesystem or SQLite) aborted the commit.
     #[error("registration storage failure: {detail}")]
     Io { detail: String },
@@ -115,6 +171,11 @@ impl RegistrationError {
                 ErrorCode(codes::OKK_MDL_REG_DIGEST_MISMATCH)
             }
             RegistrationError::Conflict { .. } => ErrorCode(codes::OKK_MDL_REG_CONFLICT),
+            RegistrationError::SummaryInvalid { .. } => ErrorCode(codes::OKK_MDL_SUMMARY_INVALID),
+            // Same failure class as a manifest conflict: an immutable ID is
+            // already held with different content, so it reuses the
+            // registry conflict code instead of adding a near-duplicate.
+            RegistrationError::SummaryConflict { .. } => ErrorCode(codes::OKK_MDL_REG_CONFLICT),
             RegistrationError::Io { .. } => ErrorCode(codes::OKK_MDL_REG_IO),
         }
     }
@@ -135,6 +196,46 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Canonical-JSON SHA-256 of a model summary (same identity scheme as
+/// [`manifest_digest`]).
+pub fn summary_digest(summary: &ModelSummary) -> Result<String, RegistrationError> {
+    let text = serde_json::to_string(summary).map_err(|e| RegistrationError::Io {
+        detail: format!("summary is not serializable: {e}"),
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Validates a model summary's shape (RT-ADM-002). The cache fails closed:
+/// a summary with missing or zeroed geometry would silently poison the
+/// admission planner's inputs, so nothing questionable is ever stored.
+pub fn validate_summary(summary: &ModelSummary) -> Result<(), RegistrationError> {
+    let invalid = |detail: String| RegistrationError::SummaryInvalid { detail };
+
+    if summary.architecture.is_empty() || summary.architecture.len() > MODEL_SUMMARY_ARCH_MAX_LEN {
+        return Err(invalid(format!(
+            "architecture must be 1..{MODEL_SUMMARY_ARCH_MAX_LEN} characters"
+        )));
+    }
+    for (field, value) in [
+        ("block_count", summary.block_count),
+        ("embedding_length", summary.embedding_length),
+        ("vocabulary_size", summary.vocabulary_size),
+        ("context_length", summary.context_length),
+    ] {
+        if value == 0 {
+            return Err(invalid(format!("{field} must be positive")));
+        }
+    }
+    if summary.per_layer_weight_bytes == 0 {
+        return Err(invalid(
+            "per_layer_weight_bytes must be positive for a real model layout".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn is_hex_digest(value: &str) -> bool {
@@ -396,6 +497,14 @@ impl ModelRegistry {
                     manifest_json TEXT NOT NULL,
                     manifest_digest TEXT NOT NULL,
                     registered_at_unix_ms INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS model_summaries (
+                    -- COLLATE NOCASE mirrors the models table so a summary
+                    -- lookup can never diverge from the canonical READY row.
+                    model_id TEXT PRIMARY KEY COLLATE NOCASE,
+                    summary_json TEXT NOT NULL,
+                    summary_digest TEXT NOT NULL,
+                    cached_at_unix_ms INTEGER NOT NULL
                 );",
             )
             .map_err(|e| RegistrationError::Io {
@@ -475,6 +584,97 @@ impl ModelRegistry {
             });
         }
         Ok(models)
+    }
+
+    /// The cached model summary for `model_id`, if any. This is the indexed
+    /// read the admission dry run performs (RT-ADM-002, NFR-P-007): a
+    /// primary-key lookup that never re-parses model files.
+    pub fn summary(&self, model_id: &str) -> Result<Option<CachedSummary>, RegistrationError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT model_id, summary_json, summary_digest, cached_at_unix_ms \
+                 FROM model_summaries WHERE model_id = ?1",
+            )
+            .map_err(Self::statement_error)?;
+        let mut rows = statement
+            .query_map([model_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(Self::statement_error)?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        let (stored_id, json, digest, cached_at) = row.map_err(Self::statement_error)?;
+        let summary: ModelSummary =
+            serde_json::from_str(&json).map_err(|e| RegistrationError::Io {
+                detail: format!("stored summary for {model_id} is unreadable: {e}"),
+            })?;
+        Ok(Some(CachedSummary {
+            model_id: stored_id,
+            summary,
+            summary_digest: digest,
+            cached_at_unix_ms: cached_at.max(0) as u64,
+        }))
+    }
+
+    /// Caches the engine-reported model summary for a registered model
+    /// (design §3.1, §16 OD-7; RT-ADM-002).
+    ///
+    /// Fail-closed: the summary is validated first, and the model must
+    /// already be registered `READY` — the cache never holds orphaned
+    /// entries. Caching an identical summary again is idempotent; a
+    /// *different* summary for the same ID is a
+    /// [`RegistrationError::SummaryConflict`], because model geometry is
+    /// immutable per registered model (re-acquire under a new ID instead).
+    pub fn put_summary(
+        &self,
+        model_id: &str,
+        summary: &ModelSummary,
+    ) -> Result<CachedSummary, RegistrationError> {
+        validate_summary(summary)?;
+        let digest = summary_digest(summary)?;
+
+        let Some(registered) = self.get(model_id)? else {
+            return Err(RegistrationError::SummaryInvalid {
+                detail: format!(
+                    "model '{model_id}' is not registered READY; \
+                     the summary cache only stores entries for registered models"
+                ),
+            });
+        };
+
+        if let Some(existing) = self.summary(&registered.model_id)? {
+            if existing.summary_digest == digest {
+                return Ok(existing);
+            }
+            return Err(RegistrationError::SummaryConflict {
+                model_id: registered.model_id,
+            });
+        }
+
+        let now = now_unix_ms();
+        let json = serde_json::to_string(summary).map_err(|e| RegistrationError::Io {
+            detail: format!("summary is not serializable: {e}"),
+        })?;
+        self.connection
+            .execute(
+                "INSERT INTO model_summaries (model_id, summary_json, summary_digest, \
+                 cached_at_unix_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![registered.model_id, json, digest, now as i64],
+            )
+            .map_err(Self::statement_error)?;
+        Ok(CachedSummary {
+            model_id: registered.model_id,
+            summary: summary.clone(),
+            summary_digest: digest,
+            cached_at_unix_ms: now,
+        })
     }
 
     /// VERIFY + REGISTER (design §8 steps 4–5, RT-MOD-005/006/011, AC-011).
