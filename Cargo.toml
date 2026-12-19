@@ -10,6 +10,7 @@ members = [
     "crates/errors",
     "crates/api-types",
     "crates/config",
+    "crates/credentials",
     "crates/paths",
     "crates/model-source",
     "crates/plan-digest",

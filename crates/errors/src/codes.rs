@@ -51,6 +51,9 @@ pub const OKK_MDL_STAGING_ID_INVALID: &str = "OKK-MDL-STAGING-ID-INVALID";
 pub const OKK_MDL_STAGING_REQUEST_MALFORMED: &str = "OKK-MDL-STAGING-REQUEST-MALFORMED";
 pub const OKK_MDL_STAGING_ABSENT: &str = "OKK-MDL-STAGING-ABSENT";
 pub const OKK_MDL_STAGING_CORRUPT: &str = "OKK-MDL-STAGING-CORRUPT";
+pub const OKK_CRED_CONFIG_KEY: &str = "OKK-CRED-CONFIG-KEY";
+pub const OKK_CRED_MISSING: &str = "OKK-CRED-MISSING";
+pub const OKK_CRED_BEARER_REUSED: &str = "OKK-CRED-BEARER-REUSED";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -100,6 +103,9 @@ pub const ALL_CODES: &[&str] = &[
     OKK_MDL_STAGING_REQUEST_MALFORMED,
     OKK_MDL_STAGING_ABSENT,
     OKK_MDL_STAGING_CORRUPT,
+    OKK_CRED_CONFIG_KEY,
+    OKK_CRED_MISSING,
+    OKK_CRED_BEARER_REUSED,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -563,5 +569,35 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0039",
         http: 409,
         runbook: "docs/runbooks/model-staging-cleanup.md",
+    },
+    ErrorSpec {
+        code: "OKK-CRED-CONFIG-KEY",
+        severity: "error",
+        component: "CRED",
+        explanation: "The configuration file carries a credential-pattern key name (token/secret/password/api-key style) with a string value, so a credential was pasted into TOML; okaki refuses the config because credentials never live in configuration (SEC-005).",
+        remediation: "Remove the credential-valued key from the config file and supply the credential via its OKAKI_<PROVIDER>_TOKEN environment variable, an interactive prompt, or a request-time-only management-API bearer; the refusal lists key paths only and never echoes the value (design §8 PRECHECK, review PM-01).",
+        kb: "OKK-KB-0045",
+        http: 422,
+        runbook: "docs/runbooks/credential-intake.md",
+    },
+    ErrorSpec {
+        code: "OKK-CRED-MISSING",
+        severity: "error",
+        component: "CRED",
+        explanation: "A gated model was requested but no credential was supplied through an allowed intake path (environment variable or interactive prompt), so the authentication requirement cannot be satisfied.",
+        remediation: "Set the provider's OKAKI_<PROVIDER>_TOKEN environment variable or provide the token at the interactive prompt, then retry the acquisition; okaki never falls back to a stored or guessed credential (RT-MOD-010).",
+        kb: "OKK-KB-0046",
+        http: 422,
+        runbook: "docs/runbooks/credential-intake.md",
+    },
+    ErrorSpec {
+        code: "OKK-CRED-BEARER-REUSED",
+        severity: "error",
+        component: "CRED",
+        explanation: "A request-time-only bearer token presented to the management API was already consumed by one acquisition; bearers are single-use and are never stored.",
+        remediation: "Present a fresh bearer for the new acquisition request; the previous bearer was used exactly once and cannot be replayed (design §8 PRECHECK, review PM-01).",
+        kb: "OKK-KB-0047",
+        http: 409,
+        runbook: "docs/runbooks/credential-intake.md",
     },
 ];
