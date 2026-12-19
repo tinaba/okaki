@@ -604,6 +604,7 @@ name = "okaki-credentials"
 version = "0.0.0"
 dependencies = [
  "errors",
+ "serde_json",
  "thiserror",
  "toml",
 ]
