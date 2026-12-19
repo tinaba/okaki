@@ -77,10 +77,18 @@ void MappedFile::close() noexcept {
              mapped_.size());
   }
 #endif
+#ifdef _WIN32
+  if (!mapped_.empty()) {
+    // UnmapViewOfFile takes the view's base address, not the mapping handle;
+    // the handle itself is released with CloseHandle below.
+    UnmapViewOfFile(mapped_.data());
+    mapped_ = {};
+  }
+#endif
   mapped_ = {};
 #ifdef _WIN32
   if (mapping_handle_ != nullptr) {
-    UnmapViewOfFile(mapping_handle_);
+    CloseHandle(static_cast<HANDLE>(mapping_handle_));
     mapping_handle_ = nullptr;
   }
   if (file_handle_ != nullptr) {
