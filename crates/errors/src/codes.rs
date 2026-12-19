@@ -43,6 +43,10 @@ pub const OKK_MDL_LOCATOR_ABSENT: &str = "OKK-MDL-LOCATOR-ABSENT";
 pub const OKK_MDL_DIGEST_MISMATCH: &str = "OKK-MDL-DIGEST-MISMATCH";
 pub const OKK_MDL_SRCREF_INVALID: &str = "OKK-MDL-SRCREF-INVALID";
 pub const OKK_MDL_REVISION_UNRESOLVED: &str = "OKK-MDL-REVISION-UNRESOLVED";
+pub const OKK_MDL_CAPACITY_INSUFFICIENT: &str = "OKK-MDL-CAPACITY-INSUFFICIENT";
+pub const OKK_MDL_FORMAT_UNSUPPORTED: &str = "OKK-MDL-FORMAT-UNSUPPORTED";
+pub const OKK_MDL_LICENSE_UNDECLARED: &str = "OKK-MDL-LICENSE-UNDECLARED";
+pub const OKK_MDL_GATE_ACCEPTANCE_REQUIRED: &str = "OKK-MDL-GATE-ACCEPTANCE-REQUIRED";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -84,6 +88,10 @@ pub const ALL_CODES: &[&str] = &[
     OKK_MDL_DIGEST_MISMATCH,
     OKK_MDL_SRCREF_INVALID,
     OKK_MDL_REVISION_UNRESOLVED,
+    OKK_MDL_CAPACITY_INSUFFICIENT,
+    OKK_MDL_FORMAT_UNSUPPORTED,
+    OKK_MDL_LICENSE_UNDECLARED,
+    OKK_MDL_GATE_ACCEPTANCE_REQUIRED,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -467,5 +475,45 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0032",
         http: 409,
         runbook: "docs/runbooks/model-source-ref-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-CAPACITY-INSUFFICIENT",
+        severity: "warn",
+        component: "MDL",
+        explanation: "Model acquisition PRECHECK found that the declared expected size does not fit the free capacity of the model store volume, or no positive size was declared, so the acquisition was rejected before download.",
+        remediation: "Free capacity on the model store volume or select a smaller model, then retry; PRECHECK is deterministic declared-metadata evaluation (RT-MOD-002) and capacity is re-checked at staging.",
+        kb: "OKK-KB-0033",
+        http: 409,
+        runbook: "docs/runbooks/model-precheck-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-FORMAT-UNSUPPORTED",
+        severity: "warn",
+        component: "MDL",
+        explanation: "Model acquisition PRECHECK found that the model's declared container format is not one okaki can load and register (GGUF only today), so the acquisition was rejected before download.",
+        remediation: "Select a model that declares a supported format (GGUF); PRECHECK is a declared-metadata gate and structural GGUF validation runs later in VERIFY (RT-MOD-002, SEC-006).",
+        kb: "OKK-KB-0034",
+        http: 422,
+        runbook: "docs/runbooks/model-precheck-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-LICENSE-UNDECLARED",
+        severity: "warn",
+        component: "MDL",
+        explanation: "Model acquisition PRECHECK found that the model declares no license metadata, and okaki does not acquire models of unknown license.",
+        remediation: "Select a model whose source repository declares license metadata; the declared value is recorded in the acquisition manifest (RT-MOD-002, PM-01).",
+        kb: "OKK-KB-0035",
+        http: 422,
+        runbook: "docs/runbooks/model-precheck-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-GATE-ACCEPTANCE-REQUIRED",
+        severity: "warn",
+        component: "MDL",
+        explanation: "The referenced source repository is access-gated (accepted terms) and PRECHECK found no operator acceptance recorded for that exact source reference, so staging was not started; an acceptance for a different model never satisfies this gate.",
+        remediation: "Accept the model's terms through the audited acknowledgment flow (console modal / CLI), which records the acceptance in the audit log, then retry the acquisition (RT-MOD-002, PM-01); credentials remain interactive/environment-provided and are never stored.",
+        kb: "OKK-KB-0036",
+        http: 409,
+        runbook: "docs/runbooks/model-precheck-rejected.md",
     },
 ];

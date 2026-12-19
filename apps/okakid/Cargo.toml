@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 okaki-admission-planner = { path = "../../crates/admission-planner", version = "0.0.0" }
 okaki-config = { path = "../../crates/config", version = "0.0.0" }
+okaki-precheck = { path = "../../crates/precheck", version = "0.0.0" }
 okaki-proto = { path = "../../crates/proto", version = "0.0.0" }
 okaki-supervisor = { path = "../../crates/supervisor", version = "0.0.0" }
 errors = { path = "../../crates/errors", version = "0.0.0" }

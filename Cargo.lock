@@ -624,6 +624,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-precheck"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "okaki-proto"
 version = "0.0.0"
 dependencies = [
@@ -675,6 +684,7 @@ dependencies = [
  "fs2",
  "okaki-admission-planner",
  "okaki-config",
+ "okaki-precheck",
  "okaki-proto",
  "okaki-supervisor",
  "rusqlite",
