@@ -41,7 +41,10 @@ json_name limitingResource
 json_name manualGpuLayers
 json_name maxNewTokens
 json_name microBatch
+json_name modelDigestSha256
+json_name modelFilePath
 json_name modelId
+json_name modelRegistryId
 json_name modelRevision
 json_name nonLayerWeightBytes
 json_name nvml
@@ -165,7 +168,10 @@ name limiting_resource
 name manual_gpu_layers
 name max_new_tokens
 name micro_batch
+name model_digest_sha256
+name model_file_path
 name model_id
+name model_registry_id
 name model_revision
 name non_layer_weight_bytes
 name nvml

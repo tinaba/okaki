@@ -609,6 +609,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-model-source"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "thiserror",
+]
+
+[[package]]
 name = "okaki-paths"
 version = "0.0.0"
 dependencies = [
@@ -622,6 +630,15 @@ version = "0.0.0"
 dependencies = [
  "serde_json",
  "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "okaki-precheck"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "serde",
  "thiserror",
 ]
 
@@ -645,6 +662,18 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "okaki-staging"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -677,7 +706,9 @@ dependencies = [
  "fs2",
  "okaki-admission-planner",
  "okaki-config",
+ "okaki-precheck",
  "okaki-proto",
+ "okaki-staging",
  "okaki-supervisor",
  "rusqlite",
  "serde",
