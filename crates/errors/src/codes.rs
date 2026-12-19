@@ -39,6 +39,8 @@ pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
 pub const OKK_SRV_WAIT_TIMEOUT: &str = "OKK-SRV-WAIT-TIMEOUT";
+pub const OKK_SRV_SAMPLE_INVALID: &str = "OKK-SRV-SAMPLE-INVALID";
+pub const OKK_SRV_CONSTRAINT_REJECTED: &str = "OKK-SRV-CONSTRAINT-REJECTED";
 pub const OKK_MDL_LOCATOR_ABSENT: &str = "OKK-MDL-LOCATOR-ABSENT";
 pub const OKK_MDL_DIGEST_MISMATCH: &str = "OKK-MDL-DIGEST-MISMATCH";
 pub const OKK_MDL_SRCREF_INVALID: &str = "OKK-MDL-SRCREF-INVALID";
@@ -93,6 +95,8 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
     OKK_SRV_WAIT_TIMEOUT,
+    OKK_SRV_SAMPLE_INVALID,
+    OKK_SRV_CONSTRAINT_REJECTED,
     OKK_MDL_LOCATOR_ABSENT,
     OKK_MDL_DIGEST_MISMATCH,
     OKK_MDL_SRCREF_INVALID,
@@ -453,6 +457,26 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0030",
         http: 408,
         runbook: "docs/runbooks/queue-wait-timeout.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-SAMPLE-INVALID",
+        severity: "error",
+        component: "SRV",
+        explanation: "A sampling request carried parameters outside the documented ranges (temperature outside [0, 2], top_p outside (0, 1], or a NaN/infinity value); the sampler latches shut instead of clamping.",
+        remediation: "Reject the request as a client error and re-issue it with in-range sampling parameters; the engine never silently clamps out-of-range values.",
+        kb: "OKK-KB-0051",
+        http: 400,
+        runbook: "docs/runbooks/sampling-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-CONSTRAINT-REJECTED",
+        severity: "error",
+        component: "SRV",
+        explanation: "A grammar or JSON-Schema constraint could not be enforced: the schema is malformed or uses a keyword or shape outside the documented bounded subset, so it is rejected before the first token (enforce-or-reject, no degraded path).",
+        remediation: "Reject the request before generation and report the schema problem; simplify the schema to the documented subset (type/properties/required/additionalProperties boolean/items single schema) or drop the constraint.",
+        kb: "OKK-KB-0052",
+        http: 400,
+        runbook: "docs/runbooks/constrained-decode-rejected.md",
     },
     ErrorSpec {
         code: "OKK-MDL-LOCATOR-ABSENT",

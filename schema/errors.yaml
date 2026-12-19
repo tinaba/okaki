@@ -365,6 +365,26 @@ errors:
     runbook: docs/runbooks/queue-wait-timeout.md
     requirement: "RT-SRV-006, AC-010 (design §7.1)"
 
+  - code: OKK-SRV-SAMPLE-INVALID
+    severity: error
+    component: SRV
+    explanation: "A sampling request carried parameters outside the documented ranges (temperature outside [0, 2], top_p outside (0, 1], or a NaN/infinity value); the sampler latches shut instead of clamping."
+    remediation: "Reject the request as a client error and re-issue it with in-range sampling parameters; the engine never silently clamps out-of-range values."
+    kb: OKK-KB-0051
+    http: 400
+    runbook: docs/runbooks/sampling-rejected.md
+    requirement: "RT-API-004/005 (design §7.3)"
+
+  - code: OKK-SRV-CONSTRAINT-REJECTED
+    severity: error
+    component: SRV
+    explanation: "A grammar or JSON-Schema constraint could not be enforced: the schema is malformed or uses a keyword or shape outside the documented bounded subset, so it is rejected before the first token (enforce-or-reject, no degraded path)."
+    remediation: "Reject the request before generation and report the schema problem; simplify the schema to the documented subset (type/properties/required/additionalProperties boolean/items single schema) or drop the constraint."
+    kb: OKK-KB-0052
+    http: 400
+    runbook: docs/runbooks/constrained-decode-rejected.md
+    requirement: "RT-API-008 (design §7.3, §16 OD-2)"
+
   - code: OKK-MDL-LOCATOR-ABSENT
     severity: error
     component: MDL

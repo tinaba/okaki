@@ -14,6 +14,8 @@ add_library(okaki_core STATIC
   src/model_digest.cpp
   src/kv_block_manager.cpp
   src/scheduler_queue.cpp
+  src/sampling.cpp
+  src/json_constraint.cpp
   src/weight_loader.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
@@ -97,6 +99,16 @@ add_test(NAME kv_block_manager_test COMMAND kv_block_manager_test)
 add_executable(scheduler_queue_test tests/scheduler_queue_test.cpp)
 target_link_libraries(scheduler_queue_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME scheduler_queue_test COMMAND scheduler_queue_test)
+
+# Sampling and constrained decoding (PR-048, RT-API-008): temperature/top-k/
+# top-p over a logits row and the JSON-Schema acceptance machine.
+add_executable(sampling_test tests/sampling_test.cpp)
+target_link_libraries(sampling_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME sampling_test COMMAND sampling_test)
+
+add_executable(json_constraint_test tests/json_constraint_test.cpp)
+target_link_libraries(json_constraint_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME json_constraint_test COMMAND json_constraint_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
