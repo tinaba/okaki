@@ -463,7 +463,7 @@ Certified-hardware CI is the evidence source for REL-* artifacts; results carry 
 | ID | Question | Current position | Resolution path |
 |---|---|---|---|
 | OD-1 | Leptos vs Dioxus for web console | Leptos CSR initial choice | Spike + REF-004…006 records before freeze |
-| OD-2 | Grammar language superset (GBNF-like vs JSON-Schema-first) | JSON-Schema-first; extend only with measured demand | ARC-005-style gate for constraint-kernel work |
+| OD-2 | Grammar language superset (GBNF-like vs JSON-Schema-first) | **Resolved (JSON-Schema-first, owner decision, 2026-12-20; OKK-DEC-20261220-03, PR-048/#205):** constrained decode uses a JSON-Schema-first acceptance machine compiled before the first token; unsupported constructs (`$ref`, `anyOf`/`oneOf`, `patternProperties`) fail closed at compile time with `OKK-SRV-CONSTRAINT-REJECTED`. A GBNF-like general grammar is admitted only on measured demand as a new OD. | ARC-005-style gate for constraint-kernel work remains the path for any later superset extension |
 | OD-3 | cuDNN attention as a second GEMM-class provider | Out of certified baseline (requirements §2.2 names CUDA+cuBLASLt) | P1 evaluation; vendor-first per ARC-002 |
 | OD-4 | DPAPI token storage | Deferred; env/interactive only | Security review; SEC-005 compatible |
 | OD-5 | Named-pipe internal transport | Deferred (gRPC over loopback TCP + token) | Threat review before first release sign-off |
