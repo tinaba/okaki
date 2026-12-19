@@ -28,6 +28,14 @@
 // can therefore only leave *more* bytes on disk than the record proves,
 // which `prepare_resume` truncates; it can never leave a record that the
 // data file does not back.
+//
+// Kill-at-every-state recovery (RT-MOD-008, PR-062b): after a kill at any
+// point of a staged download, [`StagingArea::recover`] resolves the entry
+// to exactly one of two dispositions — `Resumable` (the recorded prefix
+// re-hashes, so the download continues at the verified boundary) or
+// `Removable` (the record or bytes cannot be trusted, so the entry must be
+// removed). There is no third state, and nothing in the staging area ever
+// becomes a READY model on its own (RT-MOD-003).
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -118,7 +126,22 @@ fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// One discoverable staging entry (RT-MOD-009).
+/// The restart disposition of one staged entry, resolved by
+/// [`StagingArea::recover`]. These are the only two states a killed
+/// acquisition can leave behind (RT-MOD-008): an entry never resolves to a
+/// third "ready" state — nothing in the staging crate is ever READY.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryAction {
+    /// The record parsed and the full verified prefix re-hashes: the
+    /// download resumes here.
+    Resumable,
+    /// The record or data cannot be trusted: the entry must be removed
+    /// (never repaired in place). Removal is always allowed on a corrupt
+    /// entry, which is what makes it removable.
+    Removable,
+}
+
+/// One discoverable staging entry (RT-MOD-009, RT-MOD-008).
 #[derive(Clone, Debug, Serialize)]
 pub struct StagingEntry {
     /// Content digest naming the entry.
@@ -396,6 +419,120 @@ impl StagingArea {
         }
     }
 
+    /// The restart disposition for one staged entry after a kill (RT-MOD-008).
+    ///
+    /// `Resumable` means the recorded chunks all re-hash against the data
+    /// file, so a resumed download continues from the verified boundary with
+    /// [`StagedDownload::prepare_resume`] and truncates any unverified tail.
+    /// Anything else — unreadable record, gap, altered or bit-rotted bytes,
+    /// missing data — is `Removable`: the entry must be removed through
+    /// [`StagingArea::remove`], never repaired in place. An entry whose bytes
+    /// are complete *and* match the digest it is named by is `Resumable`; the
+    /// download then finishes without further I/O. Nothing in this crate is
+    /// ever a third state: staging content never becomes a model on its own,
+    /// so no kill here can leave a READY model (RT-MOD-008).
+    pub fn recover(&self, id: &str) -> Result<RecoveryAction, StagingError> {
+        let dir = self.entry_dir(id)?;
+        if !dir.exists() {
+            // A missing entry is vacuously removable: there is nothing left
+            // to clean up and nothing to resume.
+            return Ok(RecoveryAction::Removable);
+        }
+        let record = match Self::load_record(&Self::record_path(&dir), id) {
+            Ok(record) => record,
+            // A record that cannot be read or parsed must be removed. An
+            // entry that was begun but whose record was lost with it is
+            // removable too; an entry with no bytes and no record is an
+            // empty directory, and removing it is the same disposition.
+            Err(_) => return Ok(RecoveryAction::Removable),
+        };
+        let boundary = match verified_boundary(&record) {
+            Some(boundary) => boundary,
+            // A gap in the chunk list is a broken record: remove it.
+            None => return Ok(RecoveryAction::Removable),
+        };
+        // Deep re-verification of the verified prefix, read-only: recovery
+        // decides before it mutates anything (RT-MOD-008). An incomplete but
+        // internally consistent prefix is still resumable — the downloader
+        // continues from the verified boundary — so completion is not part
+        // of the disposition.
+        match Self::rehash_prefix(&dir, &record.chunks, boundary) {
+            Ok(()) => Ok(RecoveryAction::Resumable),
+            // Altered, bit-rotted, or truncated bytes: never resumed onto.
+            Err(_) => Ok(RecoveryAction::Removable),
+        }
+    }
+
+    /// Re-hashes every recorded chunk against the data file without
+    /// mutating it, refusing bit-rot or truncated bytes below the boundary.
+    /// A freshly begun entry (no verified bytes, no data file yet) verifies
+    /// trivially and is resumable.
+    fn rehash_prefix(
+        dir: &Path,
+        chunks: &[StagedChunk],
+        boundary: u64,
+    ) -> Result<(), StagingError> {
+        let data_path = Self::data_path(dir);
+        let on_disk = match fs::metadata(&data_path) {
+            Ok(meta) => Some(meta.len()),
+            // A freshly begun entry has no data file; anything the record
+            // proves must be backed by real bytes.
+            Err(_) if boundary == 0 => None,
+            Err(e) => {
+                return Err(StagingError::Corrupt {
+                    detail: format!(
+                        "data file missing but the record proves {boundary} verified bytes: {e}"
+                    ),
+                });
+            }
+        };
+        if let Some(len) = on_disk {
+            if len < boundary {
+                return Err(StagingError::Corrupt {
+                    detail: format!(
+                        "data file holds {len} bytes, record proves {boundary} verified"
+                    ),
+                });
+            }
+        }
+        if boundary == 0 {
+            return Ok(());
+        }
+        let mut file = File::open(&data_path).map_err(|e| StagingError::Corrupt {
+            detail: format!(
+                "cannot reopen {} for verification: {e}",
+                data_path.display()
+            ),
+        })?;
+        for chunk in chunks {
+            file.seek(SeekFrom::Start(chunk.offset))
+                .map_err(|e| StagingError::Corrupt {
+                    detail: format!(
+                        "failed to seek {} for verification: {e}",
+                        data_path.display()
+                    ),
+                })?;
+            let mut buf = vec![0u8; chunk.length as usize];
+            file.read_exact(&mut buf)
+                .map_err(|e| StagingError::Corrupt {
+                    detail: format!(
+                        "cannot read chunk at offset {} from {}: {e}",
+                        chunk.offset,
+                        data_path.display()
+                    ),
+                })?;
+            if sha256_hex(&buf) != chunk.digest {
+                return Err(StagingError::Corrupt {
+                    detail: format!(
+                        "chunk at offset {} does not match its recorded digest",
+                        chunk.offset
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Removes a staging entry and its content (the audited maintenance
     /// operation; RT-MOD-009). Returns the reclaimed byte count. Removing a
     /// corrupt entry is always allowed — removal is how corruption is
@@ -495,7 +632,9 @@ impl StagedDownload {
         }
         // Re-hash every recorded chunk against the data file so bit-rot or
         // altered bytes below the boundary are detected before resuming.
-        {
+        // A freshly begun entry has nothing recorded yet and no data file;
+        // there is nothing to verify and the resume offset is 0.
+        if !self.record.chunks.is_empty() && on_disk.is_some() {
             let mut file = File::open(&data_path).map_err(|e| StagingError::Corrupt {
                 detail: format!(
                     "cannot reopen {} for verification: {e}",
