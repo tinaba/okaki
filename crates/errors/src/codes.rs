@@ -25,6 +25,11 @@ pub const OKK_SEC_0102: &str = "OKK-SEC-0102";
 pub const OKK_MDL_GGUF_NOT_GGUF: &str = "OKK-MDL-GGUF-NOT-GGUF";
 pub const OKK_MDL_GGUF_MALFORMED: &str = "OKK-MDL-GGUF-MALFORMED";
 pub const OKK_MDL_GGUF_TOO_LARGE: &str = "OKK-MDL-GGUF-TOO-LARGE";
+pub const OKK_MDL_REG_MANIFEST_INVALID: &str = "OKK-MDL-REG-MANIFEST-INVALID";
+pub const OKK_MDL_REG_FILE_ABSENT: &str = "OKK-MDL-REG-FILE-ABSENT";
+pub const OKK_MDL_REG_DIGEST_MISMATCH: &str = "OKK-MDL-REG-DIGEST-MISMATCH";
+pub const OKK_MDL_REG_CONFLICT: &str = "OKK-MDL-REG-CONFLICT";
+pub const OKK_MDL_REG_IO: &str = "OKK-MDL-REG-IO";
 pub const OKK_SEC_0103: &str = "OKK-SEC-0103";
 pub const OKK_TPL_UNSUPPORTED: &str = "OKK-TPL-UNSUPPORTED";
 pub const OKK_TPL_LIMIT: &str = "OKK-TPL-LIMIT";
@@ -33,6 +38,23 @@ pub const OKK_TKN_MERGE_DEPENDENT: &str = "OKK-TKN-MERGE-DEPENDENT";
 pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
+pub const OKK_SRV_WAIT_TIMEOUT: &str = "OKK-SRV-WAIT-TIMEOUT";
+pub const OKK_MDL_LOCATOR_ABSENT: &str = "OKK-MDL-LOCATOR-ABSENT";
+pub const OKK_MDL_DIGEST_MISMATCH: &str = "OKK-MDL-DIGEST-MISMATCH";
+pub const OKK_MDL_SRCREF_INVALID: &str = "OKK-MDL-SRCREF-INVALID";
+pub const OKK_MDL_REVISION_UNRESOLVED: &str = "OKK-MDL-REVISION-UNRESOLVED";
+pub const OKK_MDL_CAPACITY_INSUFFICIENT: &str = "OKK-MDL-CAPACITY-INSUFFICIENT";
+pub const OKK_MDL_FORMAT_UNSUPPORTED: &str = "OKK-MDL-FORMAT-UNSUPPORTED";
+pub const OKK_MDL_LICENSE_UNDECLARED: &str = "OKK-MDL-LICENSE-UNDECLARED";
+pub const OKK_MDL_GATE_ACCEPTANCE_REQUIRED: &str = "OKK-MDL-GATE-ACCEPTANCE-REQUIRED";
+pub const OKK_MDL_STAGING_ID_INVALID: &str = "OKK-MDL-STAGING-ID-INVALID";
+pub const OKK_MDL_STAGING_REQUEST_MALFORMED: &str = "OKK-MDL-STAGING-REQUEST-MALFORMED";
+pub const OKK_MDL_STAGING_ABSENT: &str = "OKK-MDL-STAGING-ABSENT";
+pub const OKK_MDL_STAGING_CORRUPT: &str = "OKK-MDL-STAGING-CORRUPT";
+pub const OKK_CRED_CONFIG_KEY: &str = "OKK-CRED-CONFIG-KEY";
+pub const OKK_CRED_MISSING: &str = "OKK-CRED-MISSING";
+pub const OKK_CRED_BEARER_REUSED: &str = "OKK-CRED-BEARER-REUSED";
+pub const OKK_SRV_KV_OWNERSHIP: &str = "OKK-SRV-KV-OWNERSHIP";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -56,6 +78,11 @@ pub const ALL_CODES: &[&str] = &[
     OKK_MDL_GGUF_NOT_GGUF,
     OKK_MDL_GGUF_MALFORMED,
     OKK_MDL_GGUF_TOO_LARGE,
+    OKK_MDL_REG_MANIFEST_INVALID,
+    OKK_MDL_REG_FILE_ABSENT,
+    OKK_MDL_REG_DIGEST_MISMATCH,
+    OKK_MDL_REG_CONFLICT,
+    OKK_MDL_REG_IO,
     OKK_SEC_0103,
     OKK_TPL_UNSUPPORTED,
     OKK_TPL_LIMIT,
@@ -64,6 +91,23 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_UNSUPPORTED,
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
+    OKK_SRV_WAIT_TIMEOUT,
+    OKK_MDL_LOCATOR_ABSENT,
+    OKK_MDL_DIGEST_MISMATCH,
+    OKK_MDL_SRCREF_INVALID,
+    OKK_MDL_REVISION_UNRESOLVED,
+    OKK_MDL_CAPACITY_INSUFFICIENT,
+    OKK_MDL_FORMAT_UNSUPPORTED,
+    OKK_MDL_LICENSE_UNDECLARED,
+    OKK_MDL_GATE_ACCEPTANCE_REQUIRED,
+    OKK_MDL_STAGING_ID_INVALID,
+    OKK_MDL_STAGING_REQUEST_MALFORMED,
+    OKK_MDL_STAGING_ABSENT,
+    OKK_MDL_STAGING_CORRUPT,
+    OKK_CRED_CONFIG_KEY,
+    OKK_CRED_MISSING,
+    OKK_CRED_BEARER_REUSED,
+    OKK_SRV_KV_OWNERSHIP,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -269,6 +313,56 @@ pub const REGISTRY: &[ErrorSpec] = &[
         runbook: "docs/runbooks/model-gguf-rejected.md",
     },
     ErrorSpec {
+        code: "OKK-MDL-REG-MANIFEST-INVALID",
+        severity: "error",
+        component: "MDL",
+        explanation: "The Ready Manifest failed validation before registration: a required RT-MOD-011 field is missing or empty, the model ID or a file path is unsafe (path traversal, absolute path, duplicate), or a digest is not a lowercase SHA-256.",
+        remediation: "Fail closed and do not register; fix the manifest at its source (re-run the acquisition pipeline inputs) and retry verification.",
+        kb: "OKK-KB-0040",
+        http: 422,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-FILE-ABSENT",
+        severity: "error",
+        component: "MDL",
+        explanation: "A file listed in the Ready Manifest is absent from the staged directory, so the verify step cannot hash every declared file.",
+        remediation: "Fail closed; re-stage the acquisition (see the staging runbook) and verify again. Never register from a partial file set.",
+        kb: "OKK-KB-0041",
+        http: 404,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-DIGEST-MISMATCH",
+        severity: "error",
+        component: "MDL",
+        explanation: "A staged file's SHA-256 does not match its Ready Manifest entry, so the content is not bit-identical to what the manifest attests.",
+        remediation: "Fail closed; discard the staged content, re-acquire from the verified source, and verify again. Mismatched content is never registered or repaired in place.",
+        kb: "OKK-KB-0042",
+        http: 409,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-CONFLICT",
+        severity: "error",
+        component: "MDL",
+        explanation: "The model ID is already registered READY with a different manifest digest; the registry is immutable and one model ID maps to exactly one manifest.",
+        remediation: "Use the already-registered manifest for inference; a different content revision needs a new model ID or a deliberate operator retirement of the existing registration.",
+        kb: "OKK-KB-0043",
+        http: 409,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-IO",
+        severity: "error",
+        component: "MDL",
+        explanation: "Registration input/output or registry-database failure: the registry row insert or the atomic directory commit failed and the transaction rolled back, so nothing was exposed READY.",
+        remediation: "Fail closed; inspect disk space and registry-database state per the runbook, confirm no partial registration remains, then retry.",
+        kb: "OKK-KB-0044",
+        http: 500,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
         code: "OKK-SEC-0103",
         severity: "error",
         component: "SEC",
@@ -347,5 +441,175 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0022",
         http: 422,
         runbook: "docs/runbooks/chat-template-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-WAIT-TIMEOUT",
+        severity: "error",
+        component: "SRV",
+        explanation: "A queued request waited longer than the configured queue-wait timeout without reaching a batch slot and was dropped from the queue.",
+        remediation: "Treat as a structured timeout response; the client may retry. Sustained timeouts mean the queue is chronically over capacity: check concurrency and the documented queue bound, or reduce offered load.",
+        kb: "OKK-KB-0030",
+        http: 408,
+        runbook: "docs/runbooks/queue-wait-timeout.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-LOCATOR-ABSENT",
+        severity: "error",
+        component: "MDL",
+        explanation: "A Load request arrived without the OD-12 model locator: `model_registry_id` or `model_file_path` is empty, or `model_digest_sha256` is not exactly 64 lowercase-hex characters. The engine fails closed rather than loading a plan whose model identity cannot be verified (OD-12, design §16).",
+        remediation: "Re-issue the load through the control plane so the admission plan's registry entry is resolved into the locator triplet (registry ID, absolute file path, SHA-256 digest); do not hand-craft Load requests or drop the digest field.",
+        kb: "OKK-KB-0029",
+        http: 400,
+        runbook: "docs/runbooks/model-load-locator-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-DIGEST-MISMATCH",
+        severity: "error",
+        component: "MDL",
+        explanation: "The model locator file's SHA-256 differs from the digest carried on the Load request, or the locator file cannot be read (missing, empty, or no permission). The engine refuses to map or bind the plan; a model file is never loaded on trust alone.",
+        remediation: "Re-run the acquisition's VERIFY step for the model so the staged file matches its registry digest, then retry the load; if the digest itself is wrong, re-check the registry entry against the publisher's published checksum before trusting it again.",
+        kb: "OKK-KB-0048",
+        http: 409,
+        runbook: "docs/runbooks/model-load-locator-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-SRCREF-INVALID",
+        severity: "error",
+        component: "MDL",
+        explanation: "A model source reference does not match the §5.4 grammar: an unknown scheme, an `hf:` reference without its mandatory `@<revision>` or with a malformed repo/revision, a non-`https://` url, or a url without a canonical 64-hex `#<sha256>` fragment.",
+        remediation: "Re-state the reference in one of the three accepted forms (`hf:<owner>/<name>@<revision>`, `url:<https-url>#<sha256>`, `local:<path>`); a url reference is always content-pinned and an `hf:` reference always carries a revision (RT-MOD-001).",
+        kb: "OKK-KB-0031",
+        http: 400,
+        runbook: "docs/runbooks/model-source-ref-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REVISION-UNRESOLVED",
+        severity: "error",
+        component: "MDL",
+        explanation: "A mutable `hf` revision (branch or tag) could not be pinned to an immutable commit SHA before download: the revision does not exist, the repository is gated without an acceptable credential, or the resolver answered with something that is not a full commit SHA.",
+        remediation: "Check the revision name against the repository on huggingface.co, complete any required credential via the gated-model acceptance flow, and retry; okaki never downloads a mutable name — the pin is mandatory (RT-MOD-001).",
+        kb: "OKK-KB-0032",
+        http: 409,
+        runbook: "docs/runbooks/model-source-ref-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-CAPACITY-INSUFFICIENT",
+        severity: "warn",
+        component: "MDL",
+        explanation: "Model acquisition PRECHECK found that the declared expected size does not fit the free capacity of the model store volume, or no positive size was declared, so the acquisition was rejected before download.",
+        remediation: "Free capacity on the model store volume or select a smaller model, then retry; PRECHECK is deterministic declared-metadata evaluation (RT-MOD-002) and capacity is re-checked at staging.",
+        kb: "OKK-KB-0033",
+        http: 409,
+        runbook: "docs/runbooks/model-precheck-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-FORMAT-UNSUPPORTED",
+        severity: "warn",
+        component: "MDL",
+        explanation: "Model acquisition PRECHECK found that the model's declared container format is not one okaki can load and register (GGUF only today), so the acquisition was rejected before download.",
+        remediation: "Select a model that declares a supported format (GGUF); PRECHECK is a declared-metadata gate and structural GGUF validation runs later in VERIFY (RT-MOD-002, SEC-006).",
+        kb: "OKK-KB-0034",
+        http: 422,
+        runbook: "docs/runbooks/model-precheck-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-LICENSE-UNDECLARED",
+        severity: "warn",
+        component: "MDL",
+        explanation: "Model acquisition PRECHECK found that the model declares no license metadata, and okaki does not acquire models of unknown license.",
+        remediation: "Select a model whose source repository declares license metadata; the declared value is recorded in the acquisition manifest (RT-MOD-002, PM-01).",
+        kb: "OKK-KB-0035",
+        http: 422,
+        runbook: "docs/runbooks/model-precheck-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-GATE-ACCEPTANCE-REQUIRED",
+        severity: "warn",
+        component: "MDL",
+        explanation: "The referenced source repository is access-gated (accepted terms) and PRECHECK found no operator acceptance recorded for that exact source reference, so staging was not started; an acceptance for a different model never satisfies this gate.",
+        remediation: "Accept the model's terms through the audited acknowledgment flow (console modal / CLI), which records the acceptance in the audit log, then retry the acquisition (RT-MOD-002, PM-01); credentials remain interactive/environment-provided and are never stored.",
+        kb: "OKK-KB-0036",
+        http: 409,
+        runbook: "docs/runbooks/model-precheck-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-STAGING-ID-INVALID",
+        severity: "error",
+        component: "MDL",
+        explanation: "The staging identifier is not a content digest (exactly 64 lowercase hex characters), so it cannot safely name a path in the content-addressed staging tree.",
+        remediation: "Address staging entries by the content digest the acquisition recorded; never pass model names, user input, or hand-edited identifiers to the staging maintenance endpoints.",
+        kb: "OKK-KB-0037",
+        http: 422,
+        runbook: "docs/runbooks/model-staging-cleanup.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-STAGING-REQUEST-MALFORMED",
+        severity: "warn",
+        component: "MDL",
+        explanation: "A staging maintenance request body was not valid JSON for the endpoint, or carried fields the endpoint does not define, so the request was rejected before any staging state was touched.",
+        remediation: "Re-send the request with a JSON body matching the endpoint schema (for staging removal, an explicit confirm set to true and no unknown fields); the rejected request changed nothing.",
+        kb: "OKK-KB-0040",
+        http: 400,
+        runbook: "docs/runbooks/model-staging-cleanup.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-STAGING-ABSENT",
+        severity: "error",
+        component: "MDL",
+        explanation: "No staged download exists under the given content digest; the entry was never started, already verified and committed, or already removed.",
+        remediation: "List the staging entries to find the current digests; a digest that is absent needs no maintenance.",
+        kb: "OKK-KB-0038",
+        http: 404,
+        runbook: "docs/runbooks/model-staging-cleanup.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-STAGING-CORRUPT",
+        severity: "error",
+        component: "MDL",
+        explanation: "A staging entry's resume record or data file cannot be trusted: chunks are not contiguous, the record names a different digest, or the staged bytes do not re-hash to the recorded digests.",
+        remediation: "Remove the entry through the audited staging maintenance endpoint and restart the acquisition; a corrupt staged entry is never repaired in place and never resumed onto.",
+        kb: "OKK-KB-0039",
+        http: 409,
+        runbook: "docs/runbooks/model-staging-cleanup.md",
+    },
+    ErrorSpec {
+        code: "OKK-CRED-CONFIG-KEY",
+        severity: "error",
+        component: "CRED",
+        explanation: "The configuration file carries a credential-pattern key name (token/secret/password/api-key style) with a string value, so a credential was pasted into TOML; okaki refuses the config because credentials never live in configuration (SEC-005).",
+        remediation: "Remove the credential-valued key from the config file and supply the credential via its OKAKI_<PROVIDER>_TOKEN environment variable, an interactive prompt, or a request-time-only management-API bearer; the refusal lists key paths only and never echoes the value (design §8 PRECHECK, review PM-01).",
+        kb: "OKK-KB-0045",
+        http: 422,
+        runbook: "docs/runbooks/credential-intake.md",
+    },
+    ErrorSpec {
+        code: "OKK-CRED-MISSING",
+        severity: "error",
+        component: "CRED",
+        explanation: "A gated model was requested but no credential was supplied through an allowed intake path (environment variable or interactive prompt), so the authentication requirement cannot be satisfied.",
+        remediation: "Set the provider's OKAKI_<PROVIDER>_TOKEN environment variable or provide the token at the interactive prompt, then retry the acquisition; okaki never falls back to a stored or guessed credential (RT-MOD-010).",
+        kb: "OKK-KB-0046",
+        http: 422,
+        runbook: "docs/runbooks/credential-intake.md",
+    },
+    ErrorSpec {
+        code: "OKK-CRED-BEARER-REUSED",
+        severity: "error",
+        component: "CRED",
+        explanation: "A request-time-only bearer token presented to the management API was already consumed by one acquisition; bearers are single-use and are never stored.",
+        remediation: "Present a fresh bearer for the new acquisition request; the previous bearer was used exactly once and cannot be replayed (design §8 PRECHECK, review PM-01).",
+        kb: "OKK-KB-0047",
+        http: 409,
+        runbook: "docs/runbooks/credential-intake.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-KV-OWNERSHIP",
+        severity: "fatal",
+        component: "SRV",
+        explanation: "The paged KV-cache block manager found a block whose recorded owner disagrees with the slot that holds it, or whose free state contradicts the pool accounting.",
+        remediation: "The cache state is no longer trustworthy: refuse new work, drain or terminate active slots, and let the supervisor restart the engine; export a diagnostic bundle with the audit report.",
+        kb: "OKK-KB-0049",
+        http: 500,
+        runbook: "docs/runbooks/kv-cache-ownership.md",
     },
 ];

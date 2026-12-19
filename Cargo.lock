@@ -593,9 +593,27 @@ dependencies = [
 name = "okaki-config"
 version = "0.0.0"
 dependencies = [
+ "okaki-credentials",
  "serde",
  "serde_yaml",
  "toml",
+]
+
+[[package]]
+name = "okaki-credentials"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "okaki-model-source"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "thiserror",
 ]
 
 [[package]]
@@ -616,6 +634,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-precheck"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "okaki-proto"
 version = "0.0.0"
 dependencies = [
@@ -623,6 +650,30 @@ dependencies = [
  "prost-build",
  "tonic",
  "tonic-build",
+]
+
+[[package]]
+name = "okaki-registration"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "okaki-staging"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -655,7 +706,9 @@ dependencies = [
  "fs2",
  "okaki-admission-planner",
  "okaki-config",
+ "okaki-precheck",
  "okaki-proto",
+ "okaki-staging",
  "okaki-supervisor",
  "rusqlite",
  "serde",
