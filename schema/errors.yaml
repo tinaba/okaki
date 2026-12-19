@@ -442,3 +442,42 @@ errors:
     http: 409
     runbook: docs/runbooks/model-precheck-rejected.md
     requirement: "RT-MOD-002, PM-01, SEC-005 (design §8)"
+  - code: OKK-MDL-STAGING-ID-INVALID
+    severity: error
+    component: MDL
+    explanation: "The staging identifier is not a content digest (exactly 64 lowercase hex characters), so it cannot safely name a path in the content-addressed staging tree."
+    remediation: "Address staging entries by the content digest the acquisition recorded; never pass model names, user input, or hand-edited identifiers to the staging maintenance endpoints."
+    kb: OKK-KB-0037
+    http: 422
+    runbook: docs/runbooks/model-staging-cleanup.md
+    requirement: "RT-MOD-003/009, SEC-007 (design §8/§9)"
+
+  - code: OKK-MDL-STAGING-REQUEST-MALFORMED
+    severity: warn
+    component: MDL
+    explanation: "A staging maintenance request body was not valid JSON for the endpoint, or carried fields the endpoint does not define, so the request was rejected before any staging state was touched."
+    remediation: "Re-send the request with a JSON body matching the endpoint schema (for staging removal, an explicit confirm set to true and no unknown fields); the rejected request changed nothing."
+    kb: OKK-KB-0040
+    http: 400
+    runbook: docs/runbooks/model-staging-cleanup.md
+    requirement: "RT-MOD-009, SEC-005 (design §8 step 3)"
+
+  - code: OKK-MDL-STAGING-ABSENT
+    severity: error
+    component: MDL
+    explanation: "No staged download exists under the given content digest; the entry was never started, already verified and committed, or already removed."
+    remediation: "List the staging entries to find the current digests; a digest that is absent needs no maintenance."
+    kb: OKK-KB-0038
+    http: 404
+    runbook: docs/runbooks/model-staging-cleanup.md
+    requirement: "RT-MOD-009 (design §8 step 3)"
+
+  - code: OKK-MDL-STAGING-CORRUPT
+    severity: error
+    component: MDL
+    explanation: "A staging entry's resume record or data file cannot be trusted: chunks are not contiguous, the record names a different digest, or the staged bytes do not re-hash to the recorded digests."
+    remediation: "Remove the entry through the audited staging maintenance endpoint and restart the acquisition; a corrupt staged entry is never repaired in place and never resumed onto."
+    kb: OKK-KB-0039
+    http: 409
+    runbook: docs/runbooks/model-staging-cleanup.md
+    requirement: "RT-MOD-004/009 (design §8 step 3)"
