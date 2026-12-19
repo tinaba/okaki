@@ -519,3 +519,12 @@ errors:
     http: 500
     runbook: docs/runbooks/kv-cache-ownership.md
     requirement: "RT-SRV-002/009, NFR-R-005 (design §7.1, §10.3)"
+  - code: OKK-MDL-SUMMARY-INVALID
+    severity: error
+    component: MDL
+    explanation: "The engine-reported model summary was rejected by the registration summary cache: a required geometry field is zero, the architecture name is empty or oversized, or the summary was presented for a model ID that is not registered READY."
+    remediation: "Fail closed; the summary is never partially cached. Re-run the engine parse that produces the summary (or the acquisition step that reports it) and retry the cache write; admission keeps refusing to serve inputs from an absent cache entry until a valid summary is stored."
+    kb: OKK-KB-0050
+    http: 422
+    runbook: docs/runbooks/model-summary-cache.md
+    requirement: "RT-ADM-002, NFR-P-007 (design §3.1, §16 OD-7)"
