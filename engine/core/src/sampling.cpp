@@ -167,7 +167,10 @@ SampleResult Sampler::sample(const float* logits, std::size_t vocab_size,
     if (!(sum > 0.0)) {
         return {SamplingStatus::NoValidToken, 0, ""};
     }
-    const double draw = (static_cast<std::uint64_t>(next_state_()) >> 11) * (1.0 / 9007199254740992.0);
+    // 53 random bits as an exact double (2^53 mantissa boundary); the cast
+    // is explicit to keep the widening/narrowing intent unambiguous.
+    const double draw = static_cast<double>(static_cast<std::uint64_t>(next_state_()) >> 11) *
+                        (1.0 / 9007199254740992.0);
     double cumulative = 0.0;
     for (std::size_t i = 0; i < probs.size(); ++i) {
         cumulative += probs[i] / sum;

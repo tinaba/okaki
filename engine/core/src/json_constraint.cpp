@@ -8,7 +8,7 @@ namespace okaki::core {
 
 namespace {
 
-constexpr std::size_t kMaxSchemaBytes = 64 * 1024;
+constexpr std::size_t kMaxSchemaBytes = std::size_t{64} * 1024;
 constexpr int kMaxSchemaDepth = 8;
 constexpr int kMaxNodes = 64;
 constexpr std::size_t kMaxProperties = 16;
