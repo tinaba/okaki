@@ -54,6 +54,7 @@ pub const OKK_MDL_STAGING_CORRUPT: &str = "OKK-MDL-STAGING-CORRUPT";
 pub const OKK_CRED_CONFIG_KEY: &str = "OKK-CRED-CONFIG-KEY";
 pub const OKK_CRED_MISSING: &str = "OKK-CRED-MISSING";
 pub const OKK_CRED_BEARER_REUSED: &str = "OKK-CRED-BEARER-REUSED";
+pub const OKK_SRV_KV_OWNERSHIP: &str = "OKK-SRV-KV-OWNERSHIP";
 
 /// All registered codes, in registry order (append-only; design §5.1).
 pub const ALL_CODES: &[&str] = &[
@@ -106,6 +107,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_CRED_CONFIG_KEY,
     OKK_CRED_MISSING,
     OKK_CRED_BEARER_REUSED,
+    OKK_SRV_KV_OWNERSHIP,
 ];
 
 /// The full registry, for envelope/log enrichment (design §5.1).
@@ -599,5 +601,15 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0047",
         http: 409,
         runbook: "docs/runbooks/credential-intake.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-KV-OWNERSHIP",
+        severity: "fatal",
+        component: "SRV",
+        explanation: "The paged KV-cache block manager found a block whose recorded owner disagrees with the slot that holds it, or whose free state contradicts the pool accounting.",
+        remediation: "The cache state is no longer trustworthy: refuse new work, drain or terminate active slots, and let the supervisor restart the engine; export a diagnostic bundle with the audit report.",
+        kb: "OKK-KB-0049",
+        http: 500,
+        runbook: "docs/runbooks/kv-cache-ownership.md",
     },
 ];

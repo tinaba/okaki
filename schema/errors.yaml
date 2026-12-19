@@ -510,3 +510,12 @@ errors:
     http: 409
     runbook: docs/runbooks/credential-intake.md
     requirement: "RT-MOD-010, SEC-005, PM-01 (design §8)"
+  - code: OKK-SRV-KV-OWNERSHIP
+    severity: fatal
+    component: SRV
+    explanation: "The paged KV-cache block manager found a block whose recorded owner disagrees with the slot that holds it, or whose free state contradicts the pool accounting."
+    remediation: "The cache state is no longer trustworthy: refuse new work, drain or terminate active slots, and let the supervisor restart the engine; export a diagnostic bundle with the audit report."
+    kb: OKK-KB-0049
+    http: 500
+    runbook: docs/runbooks/kv-cache-ownership.md
+    requirement: "RT-SRV-002/009, NFR-R-005 (design §7.1, §10.3)"

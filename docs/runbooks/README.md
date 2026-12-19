@@ -15,6 +15,7 @@ fails if any referenced runbook is missing, if a runbook is orphaned, or if an
 | [engine-crash-hang.md](engine-crash-hang.md) | `OKK-ENG-CRASH`, `OKK-ENG-HANG` |
 | [queue-overload.md](queue-overload.md) | `OKK-SRV-OVERLOADED` |
 | [queue-wait-timeout.md](queue-wait-timeout.md) | `OKK-SRV-WAIT-TIMEOUT` |
+| [kv-cache-ownership.md](kv-cache-ownership.md) | `OKK-SRV-KV-OWNERSHIP` |
 | [model-gguf-rejected.md](model-gguf-rejected.md) | `OKK-MDL-GGUF-NOT-GGUF`, `OKK-MDL-GGUF-MALFORMED`, `OKK-MDL-GGUF-TOO-LARGE` |
 | [model-load-locator-rejected.md](model-load-locator-rejected.md) | `OKK-MDL-LOCATOR-ABSENT`, `OKK-MDL-DIGEST-MISMATCH` |
 | [model-source-ref-rejected.md](model-source-ref-rejected.md) | `OKK-MDL-SRCREF-INVALID`, `OKK-MDL-REVISION-UNRESOLVED` |
