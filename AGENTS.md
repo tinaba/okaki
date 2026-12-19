@@ -175,6 +175,7 @@ completion. Fix root causes, not symptoms — no superficial casts or suppressio
     bash scripts/proto_inventory.sh                # proto descriptor inventory drift
     python3 scripts/check_runbooks.py              # runbook link integrity
     python3 scripts/validate_matrix.py             # compatibility/capability schema
+    python3 scripts/check_no_remote_code.py        # remote-code absence (RT-MOD-007)
     python3 scripts/validate_requirements.py docs/requirements.md --export build/requirements.json
 
     # Conformance vectors (whenever tests/conformance/, schema/, or docs/references/ changes)

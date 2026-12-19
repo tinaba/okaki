@@ -1,4 +1,5 @@
 # Chat-template subset specification (design §7.3, review finding TF-02).
+# remote-code-gate: exempt — normative RT-MOD-007 rationale mention below.
 #
 # Normative, versioned definition of the Jinja subset that the runtime core
 # renders chat templates with. This file is data, not code: the registration
