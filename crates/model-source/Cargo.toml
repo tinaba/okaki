@@ -1,0 +1,11 @@
+[package]
+name = "okaki-model-source"
+description = "source_ref grammar and immutable revision resolution contract (PR-057; RT-MOD-001, design §5.4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+okaki-errors = { path = "../errors", package = "errors", version = "0.0.0" }
+thiserror.workspace = true

@@ -599,6 +599,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-model-source"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "thiserror",
+]
+
+[[package]]
 name = "okaki-paths"
 version = "0.0.0"
 dependencies = [
