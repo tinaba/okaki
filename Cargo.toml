@@ -10,10 +10,14 @@ members = [
     "crates/errors",
     "crates/api-types",
     "crates/config",
+    "crates/credentials",
     "crates/paths",
+    "crates/model-source",
     "crates/plan-digest",
+    "crates/precheck",
     "crates/proto",
     "crates/registration",
+    "crates/staging",
     "crates/supervisor",
 ]
 

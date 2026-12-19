@@ -11,9 +11,10 @@ add_library(okaki_core STATIC
   src/chat_template_render.cpp
   src/mapped_file.cpp
   src/sha256.cpp
-  src/weight_loader.cpp
+  src/model_digest.cpp
   src/kv_block_manager.cpp
-  src/scheduler_queue.cpp)
+  src/scheduler_queue.cpp
+  src/weight_loader.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
 target_compile_features(okaki_core PUBLIC cxx_std_20)
@@ -77,6 +78,11 @@ target_link_libraries(okaki_conformance_runner PRIVATE okaki_core)
 add_executable(sha256_test tests/sha256_test.cpp)
 target_link_libraries(sha256_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME sha256_test COMMAND sha256_test)
+
+# OD-12 locator verification (issue #190): the pre-mapping file digest check.
+add_executable(model_digest_test tests/model_digest_test.cpp)
+target_link_libraries(model_digest_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME model_digest_test COMMAND model_digest_test)
 
 # Weight placement runs against the mock backend seam (PR-039), so the test
 # double is a link dependency here rather than in the backend directory.
