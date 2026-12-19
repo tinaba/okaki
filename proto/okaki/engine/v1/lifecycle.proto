@@ -24,11 +24,27 @@ message HandshakeResponse {
   string rejection_reason = 6;
 }
 
-// Load carries the admission plan identity; a digest mismatch against the
+// Load carries the admission plan identity plus the OD-12 model locator
+// (design §16 OD-12, Appendix A). A plan-digest mismatch against the
 // engine's revalidated snapshot rejects with PLAN_STALE (RT-ADM-004..006).
+// The locator identifies the admitted model file by registry ID plus its
+// SHA-256 digest — never a bare path as identity: the control plane
+// resolves the registry ID to a file and passes the absolute path with the
+// digest on the same call. The engine verifies the digest before mapping
+// and fails closed with a registered code on a mismatch, an unreadable
+// file, or a missing/malformed locator (OKK-MDL-DIGEST-MISMATCH,
+// OKK-MDL-LOCATOR-ABSENT; RT-COMP-007, RT-MEM-001).
 message LoadRequest {
   string plan_id = 1;
   string plan_digest = 2;
+  // Registry ID of the admitted model (identity key into the control-plane
+  // registry; never used by the engine to resolve anything itself).
+  string model_registry_id = 3;
+  // SHA-256 of the model file: 64 lower-case hexadecimal digits.
+  string model_digest_sha256 = 4;
+  // Absolute path the control plane resolved from the registry ID. The
+  // digest, not the path, is what the engine trusts (OD-12).
+  string model_file_path = 5;
 }
 
 message LoadResponse {

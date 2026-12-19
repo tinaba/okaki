@@ -16,6 +16,7 @@ fails if any referenced runbook is missing, if a runbook is orphaned, or if an
 | [queue-overload.md](queue-overload.md) | `OKK-SRV-OVERLOADED` |
 | [queue-wait-timeout.md](queue-wait-timeout.md) | `OKK-SRV-WAIT-TIMEOUT` |
 | [model-gguf-rejected.md](model-gguf-rejected.md) | `OKK-MDL-GGUF-NOT-GGUF`, `OKK-MDL-GGUF-MALFORMED`, `OKK-MDL-GGUF-TOO-LARGE` |
+| [model-load-locator-rejected.md](model-load-locator-rejected.md) | `OKK-MDL-LOCATOR-ABSENT`, `OKK-MDL-DIGEST-MISMATCH` |
 | [model-source-ref-rejected.md](model-source-ref-rejected.md) | `OKK-MDL-SRCREF-INVALID`, `OKK-MDL-REVISION-UNRESOLVED` |
 | [admission-dry-run-rejected.md](admission-dry-run-rejected.md) | `OKK-ADM-0002` |
 | [admission-history-storage.md](admission-history-storage.md) | `OKK-ADM-0003`, `OKK-ADM-0004` |

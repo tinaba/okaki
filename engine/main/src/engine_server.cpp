@@ -2,13 +2,46 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <string>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "okaki/handshake_policy.h"
+#include "okaki/model_digest.h"
 #include "okaki/version.h"
 
 namespace okaki::engine {
 namespace {
+
+// Protobuf string fields carry UTF-8. MSVC's narrow std::filesystem::path
+// constructor would interpret those bytes in the active ANSI code page, so on
+// Windows the path is converted to wide characters as UTF-8 explicitly.
+// Invalid UTF-8 yields an empty path, which fails closed at open/verify time.
+std::filesystem::path path_from_utf8(const std::string& utf8) {
+#ifdef _WIN32
+    if (utf8.empty()) {
+        return std::filesystem::path();
+    }
+    const int needed = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) {
+        return std::filesystem::path();
+    }
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                          static_cast<int>(utf8.size()), wide.data(), needed);
+    return std::filesystem::path(std::move(wide));
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
 
 std::uint64_t now_unix_ms() {
     return static_cast<std::uint64_t>(
@@ -91,9 +124,39 @@ grpc::Status LifecycleServiceImpl::Load(grpc::ServerContext* context,
     if (request->plan_id().empty()) {
         return grpc::Status(grpc::INVALID_ARGUMENT, "Load requires a non-empty plan_id");
     }
+    // OD-12 model locator (design §16, issue #190): the request must carry
+    // the registry ID, the canonical SHA-256 digest, and the resolved file
+    // path. A missing or malformed locator fails closed instead of silently
+    // falling back, so the engine never binds a plan without a verifiable
+    // model identity (RT-COMP-007, RT-MEM-001).
+    if (request->model_registry_id().empty() || request->model_file_path().empty() ||
+        !core::is_canonical_sha256_hex(request->model_digest_sha256())) {
+        return grpc::Status(
+            grpc::INVALID_ARGUMENT,
+            "Load requires the OD-12 model locator: non-empty model_registry_id and "
+            "model_file_path plus a 64-char lowercase-hex model_digest_sha256 "
+            "(OKK-MDL-LOCATOR-ABSENT)");
+    }
+    // Digest verification runs before the plan is bound and before any
+    // mapping (§8 VERIFY precedent): an unreadable or mismatched locator
+    // file rejects the load fail-closed and leaves the slot unbound.
+    const core::ModelDigestStatus digest_status =
+        core::verify_model_file_digest(path_from_utf8(request->model_file_path()),
+                                       request->model_digest_sha256());
+    if (digest_status != core::ModelDigestStatus::kOk) {
+        return grpc::Status(
+            grpc::FAILED_PRECONDITION,
+            std::string("model locator file failed digest verification (")
+                .append(core::model_digest_status_name(digest_status))
+                // Only the digest-mismatch code here: OKK-MDL-LOCATOR-ABSENT
+                // is reserved for malformed locator requests (errors registry).
+                .append("; OKK-MDL-DIGEST-MISMATCH)"));
+    }
     // Binding the admitted plan is the fail-closed gate: until weights are
     // provisioned (later M5 PR) every generation path checks this binding and
     // fails closed, so binding alone can never produce silent empty output.
+    // Generation stays kNoExecutor until a digest-verified load path exists;
+    // the locator check above is that path's trust precondition (issue #190).
     if (!slot_->bind(request->plan_id(), request->plan_digest())) {
         return grpc::Status(
             grpc::FAILED_PRECONDITION,
