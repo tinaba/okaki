@@ -16,6 +16,8 @@ add_library(okaki_core STATIC
   src/scheduler_queue.cpp
   src/batch_loop.cpp
   src/overload.cpp
+  src/sampling.cpp
+  src/json_constraint.cpp
   src/weight_loader.cpp
   src/hybrid_executor.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
@@ -101,6 +103,16 @@ add_test(NAME weight_loader_test COMMAND weight_loader_test)
 add_executable(hybrid_executor_test tests/hybrid_executor_test.cpp)
 target_link_libraries(hybrid_executor_test PRIVATE okaki_core okaki_test_backends okaki_test_support)
 add_test(NAME hybrid_executor_test COMMAND hybrid_executor_test)
+
+# Sampling and constrained decoding (PR-048, RT-API-008): temperature/top-k/
+# top-p over a logits row and the JSON-Schema acceptance machine.
+add_executable(sampling_test tests/sampling_test.cpp)
+target_link_libraries(sampling_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME sampling_test COMMAND sampling_test)
+
+add_executable(json_constraint_test tests/json_constraint_test.cpp)
+target_link_libraries(json_constraint_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME json_constraint_test COMMAND json_constraint_test)
 
 add_executable(kv_block_manager_test tests/kv_block_manager_test.cpp)
 target_link_libraries(kv_block_manager_test PRIVATE okaki_core okaki_test_support)
