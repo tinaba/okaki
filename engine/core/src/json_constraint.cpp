@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <utility>
 
 namespace okaki::core {
@@ -24,13 +25,24 @@ constexpr bool is_hex(std::uint8_t b) {
 // Strict JSON with the documented bounds: no \u escapes, nesting <= 32,
 // no trailing content. Numbers are validated but their value is unused.
 
+struct JValue;
+
+// Object members are boxed: libstdc++ (GCC 15, Linux clang-tidy gate)
+// static_asserts on std::pair with an incomplete JValue, and a recursive
+// pair member cannot name the incomplete type. The JMember wrapper keeps
+// document order with the same ownership semantics.
+struct JMember {
+    std::string key;
+    std::unique_ptr<JValue> value;
+};
+
 struct JValue {
     enum class Kind : std::uint8_t { Null, Bool, String, Array, Object };
     Kind kind = Kind::Null;
     bool boolean = false;
     std::string str;
     std::vector<JValue> arr;
-    std::vector<std::pair<std::string, JValue>> obj;  // document order
+    std::vector<JMember> obj;  // document order
 };
 
 struct JsonParser {
@@ -226,11 +238,11 @@ struct JsonParser {
                 return false;
             }
             for (const auto& existing : out.obj) {
-                if (existing.first == key) {
+                if (existing.key == key) {
                     return fail("duplicate property in the schema document");
                 }
             }
-            out.obj.emplace_back(std::move(key), std::move(v));
+            out.obj.push_back(JMember{std::move(key), std::make_unique<JValue>(std::move(v))});
             ws();
             if (index >= text.size()) {
                 return fail("unterminated object");
@@ -355,8 +367,8 @@ JsonConstraintMachine::CompileResult JsonConstraintMachine::compile(std::string_
 
         // Pass 1: type / properties / additionalProperties / items.
         for (const auto& entry : v.obj) {
-            const std::string& key = entry.first;
-            const JValue& val = entry.second;
+            const std::string& key = entry.key;
+            const JValue& val = *entry.value;
             if (key == "type") {
                 if (val.kind != JValue::Kind::String) {
                     fail.status = JsonConstraintStatus::InvalidSchema;
@@ -390,11 +402,11 @@ JsonConstraintMachine::CompileResult JsonConstraintMachine::compile(std::string_
                     return nullptr;
                 }
                 for (const auto& prop : val.obj) {
-                    auto child = build(prop.second, depth + 1);
+                    auto child = build(*prop.value, depth + 1);
                     if (!child) {
                         return nullptr;
                     }
-                    node->properties.push_back(prop.first);
+                    node->properties.push_back(prop.key);
                     node->property_nodes.push_back(std::move(child));
                 }
                 has_properties = true;
@@ -449,10 +461,10 @@ JsonConstraintMachine::CompileResult JsonConstraintMachine::compile(std::string_
 
         // Pass 2: required (names must be declared properties).
         for (const auto& entry : v.obj) {
-            if (entry.first != "required") {
+            if (entry.key != "required") {
                 continue;
             }
-            const JValue& val = entry.second;
+            const JValue& val = *entry.value;
             if (val.kind != JValue::Kind::Array) {
                 fail.status = JsonConstraintStatus::InvalidSchema;
                 fail.detail = "'required' must be an array of property names";
