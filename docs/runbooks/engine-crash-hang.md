@@ -1,11 +1,16 @@
 # Runbook: engine crash or heartbeat hang
 
-**Codes covered:** `OKK-ENG-CRASH`, `OKK-ENG-HANG`
+**Codes covered:** `OKK-ENG-CRASH`, `OKK-ENG-HANG`,
+`OKK-ENG-MODEL-CALL-FAILED`
 
 ## Symptom
 `OKK-ENG-CRASH` (unexpected exit; supervisor restart policy applied) or
 `OKK-ENG-HANG` (heartbeat deadline missed; engine treated as unresponsive —
 design §2.4). Inference requests fail or stall; health shows `degraded`.
+`OKK-ENG-MODEL-CALL-FAILED` is the model-lifecycle variant of the same
+underlying cause: a `Load`/`Unload` issued while the engine is quarantined,
+restarting, or erroring is refused or times out — check engine health first
+(`okakictl status`) before retrying the management call.
 
 ## Steps
 1. The supervisor restarts the engine automatically — first wait one restart

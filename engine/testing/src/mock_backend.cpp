@@ -211,6 +211,38 @@ SeamError MockBackend::copy_host_to_device(const void* src, std::size_t bytes,
   return SeamError::kOk;
 }
 
+SeamError MockBackend::enqueue_copy_host_to_device(const void* src, std::size_t bytes,
+                                                   IDeviceBuffer& dst, std::size_t dst_offset,
+                                                   IStream& copy_stream) noexcept {
+  if (!initialized_) return SeamError::kNotInitialized;
+  if (src == nullptr || bytes == 0 || dst_offset > dst.size_bytes() ||
+      bytes > dst.size_bytes() - dst_offset) {
+    return SeamError::kInvalidArgument;
+  }
+  // The mock executes the copy immediately; the stream and event ordering is
+  // what tests observe (real overlap is a vendor-runtime property).
+  std::memcpy(static_cast<std::uint8_t*>(dst.data()) + dst_offset, src, bytes);
+  copy_stream.synchronize();
+  stats_.queued_host_to_device_bytes += bytes;
+  stats_.queued_copy_ops += 1;
+  return SeamError::kOk;
+}
+
+SeamError MockBackend::enqueue_copy_device_to_host(const IDeviceBuffer& src, std::size_t src_offset,
+                                                   void* dst, std::size_t bytes,
+                                                   IStream& copy_stream) noexcept {
+  if (!initialized_) return SeamError::kNotInitialized;
+  if (dst == nullptr || bytes == 0 || src_offset > src.size_bytes() ||
+      bytes > src.size_bytes() - src_offset) {
+    return SeamError::kInvalidArgument;
+  }
+  std::memcpy(dst, static_cast<const std::uint8_t*>(src.data()) + src_offset, bytes);
+  copy_stream.synchronize();
+  stats_.queued_device_to_host_bytes += bytes;
+  stats_.queued_copy_ops += 1;
+  return SeamError::kOk;
+}
+
 SeamError MockBackend::create_stream(std::unique_ptr<IStream>& out) noexcept {
   if (!initialized_) return SeamError::kNotInitialized;
   out.reset(new (std::nothrow) MockStream());

@@ -13,6 +13,7 @@ pub const OKK_ENG_START_FAILED: &str = "OKK-ENG-START-FAILED";
 pub const OKK_BOOT_RACE: &str = "OKK-BOOT-RACE";
 pub const OKK_ENG_CRASH: &str = "OKK-ENG-CRASH";
 pub const OKK_ENG_HANG: &str = "OKK-ENG-HANG";
+pub const OKK_ENG_MODEL_CALL_FAILED: &str = "OKK-ENG-MODEL-CALL-FAILED";
 pub const OKK_SRV_OVERLOADED: &str = "OKK-SRV-OVERLOADED";
 pub const OKK_ADM_0001: &str = "OKK-ADM-0001";
 pub const OKK_ADM_0002: &str = "OKK-ADM-0002";
@@ -30,6 +31,8 @@ pub const OKK_MDL_REG_FILE_ABSENT: &str = "OKK-MDL-REG-FILE-ABSENT";
 pub const OKK_MDL_REG_DIGEST_MISMATCH: &str = "OKK-MDL-REG-DIGEST-MISMATCH";
 pub const OKK_MDL_REG_CONFLICT: &str = "OKK-MDL-REG-CONFLICT";
 pub const OKK_MDL_REG_IO: &str = "OKK-MDL-REG-IO";
+pub const OKK_MDL_REG_NOT_FOUND: &str = "OKK-MDL-REG-NOT-FOUND";
+pub const OKK_MDL_REG_IN_USE: &str = "OKK-MDL-REG-IN-USE";
 pub const OKK_SEC_0103: &str = "OKK-SEC-0103";
 pub const OKK_TPL_UNSUPPORTED: &str = "OKK-TPL-UNSUPPORTED";
 pub const OKK_TPL_LIMIT: &str = "OKK-TPL-LIMIT";
@@ -39,6 +42,8 @@ pub const OKK_TKN_UNSUPPORTED: &str = "OKK-TKN-UNSUPPORTED";
 pub const OKK_TKN_MALFORMED: &str = "OKK-TKN-MALFORMED";
 pub const OKK_TPL_FAMILY_UNSUPPORTED: &str = "OKK-TPL-FAMILY-UNSUPPORTED";
 pub const OKK_SRV_WAIT_TIMEOUT: &str = "OKK-SRV-WAIT-TIMEOUT";
+pub const OKK_SRV_SAMPLE_INVALID: &str = "OKK-SRV-SAMPLE-INVALID";
+pub const OKK_SRV_CONSTRAINT_REJECTED: &str = "OKK-SRV-CONSTRAINT-REJECTED";
 pub const OKK_MDL_LOCATOR_ABSENT: &str = "OKK-MDL-LOCATOR-ABSENT";
 pub const OKK_MDL_DIGEST_MISMATCH: &str = "OKK-MDL-DIGEST-MISMATCH";
 pub const OKK_MDL_SRCREF_INVALID: &str = "OKK-MDL-SRCREF-INVALID";
@@ -67,6 +72,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_BOOT_RACE,
     OKK_ENG_CRASH,
     OKK_ENG_HANG,
+    OKK_ENG_MODEL_CALL_FAILED,
     OKK_SRV_OVERLOADED,
     OKK_ADM_0001,
     OKK_ADM_0002,
@@ -84,6 +90,8 @@ pub const ALL_CODES: &[&str] = &[
     OKK_MDL_REG_DIGEST_MISMATCH,
     OKK_MDL_REG_CONFLICT,
     OKK_MDL_REG_IO,
+    OKK_MDL_REG_NOT_FOUND,
+    OKK_MDL_REG_IN_USE,
     OKK_SEC_0103,
     OKK_TPL_UNSUPPORTED,
     OKK_TPL_LIMIT,
@@ -93,6 +101,8 @@ pub const ALL_CODES: &[&str] = &[
     OKK_TKN_MALFORMED,
     OKK_TPL_FAMILY_UNSUPPORTED,
     OKK_SRV_WAIT_TIMEOUT,
+    OKK_SRV_SAMPLE_INVALID,
+    OKK_SRV_CONSTRAINT_REJECTED,
     OKK_MDL_LOCATOR_ABSENT,
     OKK_MDL_DIGEST_MISMATCH,
     OKK_MDL_SRCREF_INVALID,
@@ -192,6 +202,16 @@ pub const REGISTRY: &[ErrorSpec] = &[
         remediation: "Check GPU state and queue pressure; if the hang repeats, export a diagnostic bundle including the thermal snapshot.",
         kb: "OKK-KB-0008",
         http: 503,
+        runbook: "docs/runbooks/engine-crash-hang.md",
+    },
+    ErrorSpec {
+        code: "OKK-ENG-MODEL-CALL-FAILED",
+        severity: "error",
+        component: "ENG",
+        explanation: "A model lifecycle call (Load or Unload) to the engine failed: the engine returned an error status, or the call did not complete within its time budget.",
+        remediation: "Check engine health with `okakictl status`; a quarantined or restarting engine refuses lifecycle calls. Wait for the supervisor restart or clear the quarantine, then retry.",
+        kb: "OKK-KB-0052",
+        http: 502,
         runbook: "docs/runbooks/engine-crash-hang.md",
     },
     ErrorSpec {
@@ -365,6 +385,26 @@ pub const REGISTRY: &[ErrorSpec] = &[
         runbook: "docs/runbooks/model-registration-rejected.md",
     },
     ErrorSpec {
+        code: "OKK-MDL-REG-NOT-FOUND",
+        severity: "error",
+        component: "MDL",
+        explanation: "A management operation named a model ID that the registry does not hold as READY (status, delete, alias, load, or unload target lookup). Only registry rows are operable; whatever the filesystem holds is not a registered model.",
+        remediation: "List the registered models (GET /admin/v1/models) and retry with a registered model ID; acquire and register the model first if it was never imported.",
+        kb: "OKK-KB-0051",
+        http: 404,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-IN-USE",
+        severity: "error",
+        component: "MDL",
+        explanation: "A model delete was refused because the applied admission plan still references the model; removing it would leave the applied admission pointing at a model that no longer exists (load-only-after-admission invariant, RT-ADM-006).",
+        remediation: "Unload the model or apply an admission plan for a different model first, then retry the delete with confirm=true.",
+        kb: "OKK-KB-0053",
+        http: 409,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
         code: "OKK-SEC-0103",
         severity: "error",
         component: "SEC",
@@ -453,6 +493,26 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0030",
         http: 408,
         runbook: "docs/runbooks/queue-wait-timeout.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-SAMPLE-INVALID",
+        severity: "error",
+        component: "SRV",
+        explanation: "A sampling request carried parameters outside the documented ranges (temperature outside [0, 2], top_p outside (0, 1], or a NaN/infinity value); the sampler latches shut instead of clamping.",
+        remediation: "Reject the request as a client error and re-issue it with in-range sampling parameters; the engine never silently clamps out-of-range values.",
+        kb: "OKK-KB-0051",
+        http: 400,
+        runbook: "docs/runbooks/sampling-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-SRV-CONSTRAINT-REJECTED",
+        severity: "error",
+        component: "SRV",
+        explanation: "A grammar or JSON-Schema constraint could not be enforced: the schema is malformed or uses a keyword or shape outside the documented bounded subset, so it is rejected before the first token (enforce-or-reject, no degraded path).",
+        remediation: "Reject the request before generation and report the schema problem; simplify the schema to the documented subset (type/properties/required/additionalProperties boolean/items single schema) or drop the constraint.",
+        kb: "OKK-KB-0052",
+        http: 400,
+        runbook: "docs/runbooks/constrained-decode-rejected.md",
     },
     ErrorSpec {
         code: "OKK-MDL-LOCATOR-ABSENT",

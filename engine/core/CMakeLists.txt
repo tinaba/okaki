@@ -14,13 +14,21 @@ add_library(okaki_core STATIC
   src/model_digest.cpp
   src/kv_block_manager.cpp
   src/scheduler_queue.cpp
-  src/weight_loader.cpp)
+  src/batch_loop.cpp
+  src/cancellation.cpp
+  src/sampling.cpp
+  src/json_constraint.cpp
+  src/weight_loader.cpp
+  src/hybrid_executor.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
 target_compile_features(okaki_core PUBLIC cxx_std_20)
 # The weight loader places tensors through the backend seam (PR-039,
 # RT-MEM-001); the seam types are part of okaki_core's public surface.
 target_link_libraries(okaki_core PUBLIC okaki_backend_seam)
+# Hybrid plans (PR-047, RT-MEM-002/006) execute offloaded layers with the
+# portable CPU kernels; the dependency stays private (implementation detail).
+target_link_libraries(okaki_core PRIVATE okaki_kernels)
 
 add_executable(version_test tests/version_test.cpp)
 target_link_libraries(version_test PRIVATE okaki_core okaki_test_support)
@@ -90,6 +98,22 @@ add_executable(weight_loader_test tests/weight_loader_test.cpp)
 target_link_libraries(weight_loader_test PRIVATE okaki_core okaki_test_backends okaki_test_support)
 add_test(NAME weight_loader_test COMMAND weight_loader_test)
 
+# Hybrid plan execution runs against the mock backend seam (PR-047), same
+# shape as the weight-loader test above.
+add_executable(hybrid_executor_test tests/hybrid_executor_test.cpp)
+target_link_libraries(hybrid_executor_test PRIVATE okaki_core okaki_test_backends okaki_test_support)
+add_test(NAME hybrid_executor_test COMMAND hybrid_executor_test)
+
+# Sampling and constrained decoding (PR-048, RT-API-008): temperature/top-k/
+# top-p over a logits row and the JSON-Schema acceptance machine.
+add_executable(sampling_test tests/sampling_test.cpp)
+target_link_libraries(sampling_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME sampling_test COMMAND sampling_test)
+
+add_executable(json_constraint_test tests/json_constraint_test.cpp)
+target_link_libraries(json_constraint_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME json_constraint_test COMMAND json_constraint_test)
+
 add_executable(kv_block_manager_test tests/kv_block_manager_test.cpp)
 target_link_libraries(kv_block_manager_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME kv_block_manager_test COMMAND kv_block_manager_test)
@@ -97,6 +121,16 @@ add_test(NAME kv_block_manager_test COMMAND kv_block_manager_test)
 add_executable(scheduler_queue_test tests/scheduler_queue_test.cpp)
 target_link_libraries(scheduler_queue_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME scheduler_queue_test COMMAND scheduler_queue_test)
+
+# Cancellation (PR-049, RT-SRV-009/RT-API-007): stream-close removal and
+# bounded KV reclaim.
+add_executable(cancellation_test tests/cancellation_test.cpp)
+target_link_libraries(cancellation_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME cancellation_test COMMAND cancellation_test)
+
+add_executable(batch_loop_test tests/batch_loop_test.cpp)
+target_link_libraries(batch_loop_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME batch_loop_test COMMAND batch_loop_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
