@@ -15,6 +15,7 @@ add_library(okaki_core STATIC
   src/kv_block_manager.cpp
   src/scheduler_queue.cpp
   src/batch_loop.cpp
+  src/overload.cpp
   src/cancellation.cpp
   src/sampling.cpp
   src/json_constraint.cpp
@@ -127,6 +128,11 @@ add_test(NAME scheduler_queue_test COMMAND scheduler_queue_test)
 add_executable(cancellation_test tests/cancellation_test.cpp)
 target_link_libraries(cancellation_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME cancellation_test COMMAND cancellation_test)
+
+# Overload estimation and 429/Retry-After mapping (PR-050, RT-SRV-008/012).
+add_executable(overload_test tests/overload_test.cpp)
+target_link_libraries(overload_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME overload_test COMMAND overload_test)
 
 add_executable(batch_loop_test tests/batch_loop_test.cpp)
 target_link_libraries(batch_loop_test PRIVATE okaki_core okaki_test_support)

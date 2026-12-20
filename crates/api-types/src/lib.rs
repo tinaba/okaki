@@ -23,6 +23,11 @@ pub struct ErrorEnvelope {
     /// Correlation ID for log/audit lookup (OBS-006).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
+    /// Retry-After hint in milliseconds when the engine supplied a load
+    /// estimate for an overload (RT-SRV-008, design §5.1); omitted when no
+    /// estimate is available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 impl ErrorEnvelope {
@@ -33,9 +38,12 @@ impl ErrorEnvelope {
             remediation: None,
             remediation_kb: None,
             correlation_id: None,
+            retry_after_ms: None,
         }
     }
 }
+
+pub mod overload;
 
 #[cfg(test)]
 mod tests {
