@@ -34,6 +34,7 @@ fn fast_config(name: &str) -> SupervisorConfig {
         backoff_initial: Duration::from_millis(50),
         backoff_max: Duration::from_millis(200),
         graceful_stop_timeout: Duration::from_secs(5),
+        model_call_timeout: Duration::from_secs(10),
         extra_env: Vec::new(),
     }
 }
@@ -183,5 +184,67 @@ async fn missing_binary_never_spawns_and_is_audited() {
     );
     assert!(quarantined.last_crash.is_none());
     assert!(sink.contains_code(okaki_errors::codes::OKK_ENG_BINARY_MISSING));
+    sup.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_and_unload_reach_the_running_engine() {
+    let sink = RecordingSink::default();
+    let sup = Supervisor::start(fast_config("model-calls"), Arc::new(sink.clone())).await;
+    wait_for(Duration::from_secs(15), || {
+        sup.status_snapshot()
+            .filter(|s| s.is_ready(now_unix_ms(), 2000))
+    })
+    .await
+    .expect("engine should reach READY");
+
+    // The fake engine answers Load/Unload with UNIMPLEMENTED; receiving that
+    // typed status proves the call travelled through the command channel to
+    // the live engine connection with the instance token intact (PR-064).
+    let locator = ModelLocator {
+        registry_id: "org/model@rev".to_string(),
+        file_path: std::path::PathBuf::from("/nonexistent/model.gguf"),
+        digest_sha256: "a".repeat(64),
+    };
+    let err = sup
+        .load_model("plan-1", "digest-1", &locator)
+        .await
+        .expect_err("fake engine does not implement Load");
+    assert_eq!(err.code(), tonic::Code::Unimplemented);
+    let err = sup
+        .unload_model("plan-1")
+        .await
+        .expect_err("fake engine does not implement Unload");
+    assert_eq!(err.code(), tonic::Code::Unimplemented);
+    sup.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_and_unload_fail_closed_while_quarantined() {
+    let mut cfg = fast_config("quarantined-model-calls");
+    cfg.binary_path = tmp("quarantined-model-calls").join("no-such-engine");
+    let sup = Supervisor::start(cfg, Arc::new(RecordingSink::default())).await;
+    wait_for(Duration::from_secs(5), || {
+        sup.status_snapshot()
+            .filter(|s| s.phase == SupervisorPhase::Quarantined)
+    })
+    .await
+    .expect("missing binary should halt into quarantine");
+
+    let locator = ModelLocator {
+        registry_id: "org/model@rev".to_string(),
+        file_path: std::path::PathBuf::from("/nonexistent/model.gguf"),
+        digest_sha256: "a".repeat(64),
+    };
+    let err = sup
+        .load_model("plan-1", "digest-1", &locator)
+        .await
+        .expect_err("load must be refused without a running engine");
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    let err = sup
+        .unload_model("plan-1")
+        .await
+        .expect_err("unload must be refused without a running engine");
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
     sup.stop().await;
 }

@@ -14,14 +14,19 @@ add_library(okaki_core STATIC
   src/model_digest.cpp
   src/kv_block_manager.cpp
   src/scheduler_queue.cpp
+  src/batch_loop.cpp
   src/overload.cpp
-  src/weight_loader.cpp)
+  src/weight_loader.cpp
+  src/hybrid_executor.cpp)
 target_compile_definitions(okaki_core PUBLIC OKAKI_ENGINE_VERSION=\"${PROJECT_VERSION}\")
 target_include_directories(okaki_core PUBLIC include)
 target_compile_features(okaki_core PUBLIC cxx_std_20)
 # The weight loader places tensors through the backend seam (PR-039,
 # RT-MEM-001); the seam types are part of okaki_core's public surface.
 target_link_libraries(okaki_core PUBLIC okaki_backend_seam)
+# Hybrid plans (PR-047, RT-MEM-002/006) execute offloaded layers with the
+# portable CPU kernels; the dependency stays private (implementation detail).
+target_link_libraries(okaki_core PRIVATE okaki_kernels)
 
 add_executable(version_test tests/version_test.cpp)
 target_link_libraries(version_test PRIVATE okaki_core okaki_test_support)
@@ -91,6 +96,12 @@ add_executable(weight_loader_test tests/weight_loader_test.cpp)
 target_link_libraries(weight_loader_test PRIVATE okaki_core okaki_test_backends okaki_test_support)
 add_test(NAME weight_loader_test COMMAND weight_loader_test)
 
+# Hybrid plan execution runs against the mock backend seam (PR-047), same
+# shape as the weight-loader test above.
+add_executable(hybrid_executor_test tests/hybrid_executor_test.cpp)
+target_link_libraries(hybrid_executor_test PRIVATE okaki_core okaki_test_backends okaki_test_support)
+add_test(NAME hybrid_executor_test COMMAND hybrid_executor_test)
+
 add_executable(kv_block_manager_test tests/kv_block_manager_test.cpp)
 target_link_libraries(kv_block_manager_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME kv_block_manager_test COMMAND kv_block_manager_test)
@@ -99,9 +110,14 @@ add_executable(scheduler_queue_test tests/scheduler_queue_test.cpp)
 target_link_libraries(scheduler_queue_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME scheduler_queue_test COMMAND scheduler_queue_test)
 
+# Overload estimation and 429/Retry-After mapping (PR-050, RT-SRV-008/012).
 add_executable(overload_test tests/overload_test.cpp)
 target_link_libraries(overload_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME overload_test COMMAND overload_test)
+
+add_executable(batch_loop_test tests/batch_loop_test.cpp)
+target_link_libraries(batch_loop_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME batch_loop_test COMMAND batch_loop_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build

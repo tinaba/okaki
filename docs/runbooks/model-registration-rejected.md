@@ -3,7 +3,8 @@
 ## Codes covered
 
 `OKK-MDL-REG-MANIFEST-INVALID`, `OKK-MDL-REG-FILE-ABSENT`,
-`OKK-MDL-REG-DIGEST-MISMATCH`, `OKK-MDL-REG-CONFLICT`, `OKK-MDL-REG-IO`
+`OKK-MDL-REG-DIGEST-MISMATCH`, `OKK-MDL-REG-CONFLICT`, `OKK-MDL-REG-IO`,
+`OKK-MDL-REG-NOT-FOUND`, `OKK-MDL-REG-IN-USE`
 
 ## Symptom
 
@@ -19,6 +20,8 @@ leaves staging:
 | `OKK-MDL-REG-DIGEST-MISMATCH` | A staged file hashes to something other than its manifest entry — the content is not bit-identical to what the manifest attests. |
 | `OKK-MDL-REG-CONFLICT` | The model ID is already registered READY with a different manifest digest. The registry is immutable. |
 | `OKK-MDL-REG-IO` | The registry row insert or the atomic directory commit failed; the transaction rolled back and no partial registration exists. |
+| `OKK-MDL-REG-NOT-FOUND` | A management operation named a model ID the registry does not hold as `READY`; only registry rows are operable. |
+| `OKK-MDL-REG-IN-USE` | A delete was refused because the applied admission plan still references the model; the load-only-after-admission invariant would be left dangling. |
 
 ## Why this gate exists
 
@@ -84,7 +87,13 @@ through to inference.
    appear in `okakictl models list` (it must not), and retry. If the failure
    repeats on a healthy disk, capture a diagnostic bundle.
 
-7. Every rejection is written to the audit log with the code, the model ID,
+7. `OKK-MDL-REG-NOT-FOUND` / `OKK-MDL-REG-IN-USE` on a management call — the
+   model ID is simply not operable (never registered, or still referenced by
+   the applied admission). List registrations (`okakictl models list`), check
+   the applied admission (`okakictl admission applied`), unload or re-plan
+   before deleting.
+
+8. Every rejection is written to the audit log with the code, the model ID,
    and the manifest digest, so the operator's next action is auditable.
 
 ## Escalation

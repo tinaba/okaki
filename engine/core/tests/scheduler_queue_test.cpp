@@ -155,5 +155,48 @@ int main() {
         assert(impatient.enqueue(make_request(1), 0).status == QueueStatus::InvalidConfig);
     }
 
+    // Peek (PR-046 support): reports the dequeue selection and expiry set
+    // without mutating the queue; expired waiters are reported but never
+    // selected, so the batching loop can reserve KV before committing.
+    {
+        SchedulerQueue queue(make_config());
+        assert(queue.peek_next(0).status == QueueStatus::Ok);
+        assert(!queue.peek_next(0).has_next);
+        assert(queue.enqueue(make_request(5), 0).status == QueueStatus::Ok);
+        assert(queue.enqueue(make_request(9), 100).status == QueueStatus::Ok);
+        const auto peek = queue.peek_next(200);
+        assert(peek.status == QueueStatus::Ok);
+        assert(peek.has_next && peek.request.request_id == 5);  // FIFO head
+        assert(peek.expired.empty());
+        assert(queue.depth() == 2);  // peek changed nothing
+        // Repeated peeks are stable and match dequeue_next's selection.
+        assert(queue.peek_next(200).request.request_id == 5);
+        assert(queue.dequeue_next(200).request.request_id == 5);
+
+    }
+    {
+        // At the timeout boundary the stale waiter is reported expired and
+        // excluded from the selection; the queue itself is untouched.
+        SchedulerQueueConfig config = make_config();
+        config.wait_timeout_ms = 1000;
+        SchedulerQueue queue(config);
+        assert(queue.enqueue(make_request(1), 0).status == QueueStatus::Ok);
+        assert(queue.enqueue(make_request(2), 600).status == QueueStatus::Ok);
+        // At t=1500 the first waiter (waited 1500) has expired while the
+        // second (waited 900) has not.
+        const auto peek = queue.peek_next(1500);
+        assert(peek.expired.size() == 1 && peek.expired[0] == 1);
+        assert(peek.timeout_error_code == "OKK-SRV-WAIT-TIMEOUT");
+        assert(peek.has_next && peek.request.request_id == 2);  // expired not selected
+        assert(queue.depth() == 2);  // removal is cancel()'s job
+        assert(queue.cancel(1) == QueueStatus::Ok);
+        assert(queue.peek_next(1500).expired.empty());
+    }
+    {
+        SchedulerQueueConfig zero_capacity = make_config(0);
+        SchedulerQueue invalid(zero_capacity);
+        assert(invalid.peek_next(0).status == QueueStatus::InvalidConfig);
+    }
+
     return 0;
 }
