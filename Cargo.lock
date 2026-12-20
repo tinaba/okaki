@@ -709,6 +709,7 @@ dependencies = [
  "okaki-config",
  "okaki-precheck",
  "okaki-proto",
+ "okaki-registration",
  "okaki-staging",
  "okaki-supervisor",
  "rusqlite",
@@ -716,6 +717,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tonic",
  "tower",
  "uuid",
 ]
