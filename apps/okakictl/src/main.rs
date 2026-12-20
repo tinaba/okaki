@@ -14,6 +14,12 @@
 //! - `config show` (PR-063, RT-ADMGT-001): prints the expanded effective
 //!   configuration with source markers (defaults/file), per design §13.
 //!   Preset and env sourcing land with the preset system (design §13, PM-02).
+//! - `models list|import|status|delete|alias|load|unload` (PR-064b,
+//!   RT-ADMGT-002): thin clients of the model-registry management surface
+//!   (`/admin/v1/models`, `/admin/v1/aliases`). `models load <MODEL_ID>`
+//!   names the registry row only — the daemon resolves the applied admission
+//!   and issues the OD-12 locator (registry ID + SHA-256) itself, so the CLI
+//!   can never load a model outside an applied plan (fail closed).
 
 use std::process::ExitCode;
 
@@ -29,7 +35,17 @@ const USAGE: &str = "usage: okakictl [--addr <HOST:PORT>] <command> ...\n\
      \x20 version                   fetch the control-plane version document\n\
      \x20 config show               print the expanded effective configuration\n\
      \x20 admission advisories <PLAN_JSON_FILE>\n\
-     \x20                           render a dry-run plan's advisories as canonical JSON";
+     \x20                           render a dry-run plan's advisories as canonical JSON\n\
+     \x20 models list               list registered models and their aliases\n\
+     \x20 models import <MANIFEST_JSON_FILE> <STAGED_DIR>\n\
+     \x20                           commit a staged, verified model into the registry\n\
+     \x20 models status <MODEL_ID>  registry and load status of one model\n\
+     \x20 models delete <MODEL_ID> --confirm\n\
+     \x20                           delete a registry row and its staged files\n\
+     \x20 models alias <ALIAS> <MODEL_ID>\n\
+     \x20                           switch an alias to the given registry model ID\n\
+     \x20 models load <MODEL_ID>    load a model through its applied admission\n\
+     \x20 models unload <MODEL_ID>  unload the loaded model";
 
 fn main() -> ExitCode {
     match run() {
@@ -65,6 +81,7 @@ fn run() -> Result<(), String> {
     };
     let command = commands.next().unwrap_or_default();
     match (group.as_str(), command.as_str()) {
+        ("models", _) => models_command(&addr, &mut commands),
         ("admission", "advisories") => {
             let path = command_ok(&mut commands)?;
             admission_advisories(&path)
@@ -111,11 +128,18 @@ fn fetch_verbatim(addr: &str, path: &str) -> Result<(), String> {
     let response = client
         .get(path)
         .map_err(|err| format!("GET {path} against {addr}: {err}"))?;
+    render_response(response, path)
+}
+
+/// Renders a management-API response body verbatim to stdout; a non-200
+/// status is an explicit CLI failure carrying the server's error document
+/// (PM-03: the CLI never reformats server payloads or hides failures).
+fn render_response(response: mgmt_client::MgmtResponse, what: &str) -> Result<(), String> {
     use std::io::Write;
     if response.status != 200 {
         let body = String::from_utf8_lossy(&response.body);
         return Err(format!(
-            "management API returned HTTP {} for {path}: {}",
+            "management API returned HTTP {} for {what}: {}",
             response.status,
             body.trim()
         ));
@@ -127,6 +151,137 @@ fn fetch_verbatim(addr: &str, path: &str) -> Result<(), String> {
         .and_then(|()| stdout.flush())
         .map_err(|err| format!("cannot write response to stdout: {err}"))?;
     Ok(())
+}
+
+/// The model-registry management surface (PR-064b, RT-ADMGT-002): a thin
+/// client of `/admin/v1/models` and `/admin/v1/aliases` on the management
+/// API. One client — and therefore one keep-alive connection — serves the
+/// whole invocation (NFR-P-001/005).
+fn models_command(addr: &str, commands: &mut impl Iterator<Item = String>) -> Result<(), String> {
+    let sub = commands
+        .next()
+        .ok_or_else(|| format!("missing models subcommand; {USAGE}"))?;
+    let mut client = mgmt_client::MgmtClient::new(addr).map_err(|err| err.to_string())?;
+    match sub.as_str() {
+        "list" => {
+            reject_extra(commands, "models list")?;
+            let response = client
+                .get("/admin/v1/models/")
+                .map_err(|err| format!("GET /admin/v1/models/ against {addr}: {err}"))?;
+            render_response(response, "/admin/v1/models/")
+        }
+        "status" => {
+            let model_id = next_arg(commands, "models status")?;
+            let model_id = path_segment(&model_id)?;
+            reject_extra(commands, "models status")?;
+            let path = format!("/admin/v1/models/{model_id}/status");
+            let response = client
+                .get(&path)
+                .map_err(|err| format!("GET {path} against {addr}: {err}"))?;
+            render_response(response, &path)
+        }
+        "import" => {
+            let manifest_path = next_arg(commands, "models import")?;
+            let staged_dir = next_arg(commands, "models import")?;
+            reject_extra(commands, "models import")?;
+            let body = import_body(&manifest_path, &staged_dir)?;
+            let response = client
+                .post("/admin/v1/models/", body.as_bytes())
+                .map_err(|err| format!("POST /admin/v1/models/ against {addr}: {err}"))?;
+            render_response(response, "/admin/v1/models/")
+        }
+        "delete" => {
+            let model_id = next_arg(commands, "models delete")?;
+            let model_id = path_segment(&model_id)?;
+            // Destructive deletes need an explicit flag here *and* the
+            // server-side `confirm` body (RT-ADMGT-003): the CLI refuses to
+            // send `confirm: true` on the operator's behalf.
+            let flag = commands
+                .next()
+                .ok_or("`models delete` requires the --confirm flag")?;
+            reject_extra(commands, "models delete")?;
+            if flag != "--confirm" {
+                return Err(format!(
+                    "expected --confirm after the model ID, got {flag:?}"
+                ));
+            }
+            let path = format!("/admin/v1/models/{model_id}");
+            let response = client
+                .delete(&path, br#"{"confirm":true}"#)
+                .map_err(|err| format!("DELETE {path} against {addr}: {err}"))?;
+            render_response(response, &path)
+        }
+        "alias" => {
+            let alias_id = next_arg(commands, "models alias")?;
+            let alias = path_segment(&alias_id)?;
+            let model_id = next_arg(commands, "models alias")?;
+            reject_extra(commands, "models alias")?;
+            let body = serde_json::json!({ "model_id": model_id }).to_string();
+            let path = format!("/admin/v1/aliases/{alias}");
+            let response = client
+                .post(&path, body.as_bytes())
+                .map_err(|err| format!("POST {path} against {addr}: {err}"))?;
+            render_response(response, &path)
+        }
+        "load" => {
+            let model_id = next_arg(commands, "models load")?;
+            let model_id = path_segment(&model_id)?;
+            reject_extra(commands, "models load")?;
+            let path = format!("/admin/v1/models/{model_id}/load");
+            let response = client
+                .post(&path, b"")
+                .map_err(|err| format!("POST {path} against {addr}: {err}"))?;
+            render_response(response, &path)
+        }
+        "unload" => {
+            let model_id = next_arg(commands, "models unload")?;
+            let model_id = path_segment(&model_id)?;
+            reject_extra(commands, "models unload")?;
+            let path = format!("/admin/v1/models/{model_id}/unload");
+            let response = client
+                .post(&path, b"")
+                .map_err(|err| format!("POST {path} against {addr}: {err}"))?;
+            render_response(response, &path)
+        }
+        other => Err(format!("unknown models subcommand: {other}\n{USAGE}")),
+    }
+}
+
+fn next_arg(commands: &mut impl Iterator<Item = String>, context: &str) -> Result<String, String> {
+    commands
+        .next()
+        .ok_or_else(|| format!("missing argument for {context}; {USAGE}"))
+}
+
+/// A URI path segment (registry model ID or alias). Registry IDs and aliases
+/// are opaque tokens, but anything that could alter the HTTP request target —
+/// control characters, whitespace, or the reserved `/ ? # %` characters — is
+/// rejected locally instead of being transmitted for the server to re-derive.
+fn path_segment(value: &str) -> Result<&str, String> {
+    if value.is_empty() {
+        return Err("empty path segment".to_string());
+    }
+    if value
+        .bytes()
+        .any(|b| b <= b' ' || b >= 0x7f || matches!(b, b'/' | b'?' | b'#' | b'%'))
+    {
+        return Err(format!(
+            "invalid path segment {value:?}: contains whitespace, control, or reserved characters"
+        ));
+    }
+    Ok(value)
+}
+
+/// Builds the `POST /admin/v1/models/` import body: the manifest document
+/// (re-serialized after JSON validation — never forwarded byte-blind) plus
+/// the absolute staged directory. The daemon re-verifies the staged files
+/// against the manifest and rejects relative paths (SEC-007).
+fn import_body(manifest_path: &str, staged_dir: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(manifest_path)
+        .map_err(|err| format!("cannot read {manifest_path}: {err}"))?;
+    let manifest: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|err| format!("cannot parse manifest JSON in {manifest_path}: {err}"))?;
+    Ok(serde_json::json!({ "manifest": manifest, "staged_dir": staged_dir }).to_string())
 }
 
 /// Prints the expanded effective configuration with source markers
@@ -202,4 +357,63 @@ fn admission_advisories(path: &str) -> Result<(), String> {
         .flush()
         .map_err(|err| format!("cannot flush advisories to stdout: {err}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn path_segments_accept_registry_tokens_and_reject_injection_shapes() {
+        for good in ["model-one", "org.repo_v2", "stable", "a.b-c_D1"] {
+            assert_eq!(path_segment(good), Ok(good));
+        }
+        for bad in [
+            "",
+            "two words",
+            "path/injection",
+            "query?x=1",
+            "frag#x",
+            "pct%20x",
+            "tab\tsep",
+        ] {
+            assert!(
+                path_segment(bad).is_err(),
+                "segment {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn import_body_wraps_a_valid_manifest_with_the_staged_dir() {
+        let dir = std::env::temp_dir().join(format!("okakictl-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest_path = dir.join("manifest.json");
+        let mut file = std::fs::File::create(&manifest_path).unwrap();
+        file.write_all(br#"{"model_id":"m1","format":"gguf"}"#)
+            .unwrap();
+        drop(file);
+        let body = import_body(manifest_path.to_str().unwrap(), r"C:\models\staged\m1").unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["manifest"]["model_id"], "m1");
+        assert_eq!(parsed["staged_dir"], r"C:\models\staged\m1");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn import_body_rejects_a_missing_or_invalid_manifest() {
+        let err = import_body("definitely-missing.json", r"C:\models\staged").unwrap_err();
+        assert!(err.contains("cannot read"), "unexpected error: {err}");
+        let dir = std::env::temp_dir().join(format!("okakictl-import-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest_path = dir.join("manifest.json");
+        std::fs::write(&manifest_path, b"not json{").unwrap();
+        let err = import_body(manifest_path.to_str().unwrap(), r"C:\models\staged").unwrap_err();
+        assert!(
+            err.contains("cannot parse manifest JSON"),
+            "unexpected error: {err}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

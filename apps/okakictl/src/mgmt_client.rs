@@ -6,8 +6,13 @@
 //! client needs no TLS and no external HTTP crate — a bounded, dependency-free
 //! HTTP/1.1 subset over `std::net::TcpStream` (decision OKK-DEC-20261220-06).
 //!
+//! Write requests (`POST`/`DELETE`, PR-064b, RT-ADMGT-002) carry a JSON body
+//! with `Content-Type: application/json` and an explicit `Content-Length` —
+//! the daemon's loopback JSON-only guard (SEC-005) requires the media type on
+//! every write, and exact framing keeps the bounded parser strict.
+//!
 //! Connection reuse (NFR-P-001/005): one `MgmtClient` keeps its TCP connection
-//! alive across requests; a second `get` on the same client reuses the
+//! alive across requests; a second request on the same client reuses the
 //! connection instead of reconnecting. Failures are explicit — a malformed,
 //! chunked, or oversized response is an error, never a silent truncation.
 
@@ -94,11 +99,36 @@ impl MgmtClient {
     /// Issues `GET path` and returns the parsed response. Reuses the live
     /// connection when present; a dead connection is reopened once.
     pub fn get(&mut self, path: &str) -> Result<MgmtResponse, MgmtError> {
+        self.request("GET", path, None)
+    }
+
+    /// Issues `POST path` with a JSON request body (PR-064b, RT-ADMGT-002).
+    /// The body is sent with `Content-Type: application/json` and an explicit
+    /// `Content-Length`, including the zero-length case, so the daemon's
+    /// loopback JSON-only guard (SEC-005) accepts write requests.
+    pub fn post(&mut self, path: &str, body: &[u8]) -> Result<MgmtResponse, MgmtError> {
+        self.request("POST", path, Some(body))
+    }
+
+    /// Issues `DELETE path` with a JSON request body — the management API's
+    /// delete surface carries a `{"confirm": true}` body (RT-ADMGT-003).
+    pub fn delete(&mut self, path: &str, body: &[u8]) -> Result<MgmtResponse, MgmtError> {
+        self.request("DELETE", path, Some(body))
+    }
+
+    /// Sends one request on the live connection, reusing it when present and
+    /// retrying exactly once on a fresh connection when the reused one died.
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> Result<MgmtResponse, MgmtError> {
         if self.stream.is_none() {
             self.reused = false;
             self.stream = Some(self.connect()?);
         }
-        match self.get_on_live_connection(path) {
+        match self.request_on_live_connection(method, path, body) {
             Ok(response) => {
                 // The next request reuses this connection only if it stayed live.
                 self.reused = self.stream.is_some();
@@ -111,7 +141,7 @@ impl MgmtClient {
                 self.stream = None;
                 self.reused = false;
                 self.stream = Some(self.connect()?);
-                let response = self.get_on_live_connection(path)?;
+                let response = self.request_on_live_connection(method, path, body)?;
                 self.reused = self.stream.is_some();
                 Ok(response)
             }
@@ -140,18 +170,38 @@ impl MgmtClient {
         format!("{}:{}", self.host, self.port)
     }
 
-    fn get_on_live_connection(&mut self, path: &str) -> Result<MgmtResponse, MgmtError> {
+    fn request_on_live_connection(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> Result<MgmtResponse, MgmtError> {
         let address = self.address();
         let stream = self
             .stream
             .as_mut()
             .ok_or_else(|| MgmtError::Io("no connection".to_string()))?;
-        let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: keep-alive\r\n\r\n"
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAccept: application/json\r\nConnection: keep-alive\r\n"
         );
+        if let Some(body) = body {
+            // Every write request declares its JSON media type (the daemon's
+            // loopback JSON-only guard) and an exact Content-Length, zero
+            // included, so framing never depends on connection close.
+            request.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            ));
+        }
+        request.push_str("\r\n");
         stream
             .write_all(request.as_bytes())
             .map_err(|err| MgmtError::Io(err.to_string()))?;
+        if let Some(body) = body {
+            stream
+                .write_all(body)
+                .map_err(|err| MgmtError::Io(err.to_string()))?;
+        }
         let response = read_response(stream)?;
         // Keep the connection only when the server agrees to keep-alive.
         if !response.keep_alive {
@@ -276,7 +326,7 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::thread;
 
     /// Spawns a test server that counts accepted connections and serves the
@@ -286,11 +336,13 @@ mod tests {
     fn spawn_server(
         responses: Vec<&'static str>,
         connection_close: bool,
-    ) -> (String, Arc<AtomicUsize>) {
+    ) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let accepts = Arc::new(AtomicUsize::new(0));
+        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let counter = Arc::clone(&accepts);
+        let recorder = Arc::clone(&requests);
         thread::spawn(move || {
             for (index, stream) in listener.incoming().enumerate() {
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -313,28 +365,56 @@ mod tests {
                 };
                 // Read request heads until EOF; answer every complete request
                 // so both fresh and reused connections behave identically.
+                // Request bodies are consumed via Content-Length so a follow-up
+                // request on the same connection parses cleanly (PR-064b).
                 loop {
-                    let mut line = String::new();
-                    match reader.read_line(&mut line) {
-                        Ok(0) => break,
-                        Ok(_) => {}
-                        Err(_) => break,
-                    }
-                    if line == "\r\n" {
-                        respond(&mut stream);
-                        if connection_close {
-                            break;
+                    let mut head = Vec::new();
+                    let mut content_length = 0usize;
+                    let closed = loop {
+                        let mut line = String::new();
+                        match reader.read_line(&mut line) {
+                            Ok(0) => break true,
+                            Ok(_) => {}
+                            Err(_) => break true,
                         }
+                        if line.len() > 16
+                            && line.as_bytes()[..15].eq_ignore_ascii_case(b"content-length:")
+                        {
+                            content_length = line[15..].trim().parse().unwrap_or(usize::MAX);
+                        }
+                        head.extend_from_slice(line.as_bytes());
+                        if line == "\r\n" {
+                            break false;
+                        }
+                    };
+                    if closed {
+                        break;
+                    }
+                    if content_length == usize::MAX {
+                        break;
+                    }
+                    let mut body = vec![0u8; content_length];
+                    if content_length > 0 && reader.read_exact(&mut body).is_err() {
+                        break;
+                    }
+                    recorder.lock().unwrap().push(format!(
+                        "{}body={}",
+                        String::from_utf8_lossy(&head),
+                        String::from_utf8_lossy(&body)
+                    ));
+                    respond(&mut stream);
+                    if connection_close {
+                        break;
                     }
                 }
             }
         });
-        (format!("127.0.0.1:{}", addr.port()), accepts)
+        (format!("127.0.0.1:{}", addr.port()), accepts, requests)
     }
 
     #[test]
     fn get_returns_status_and_verbatim_body() {
-        let (addr, _accepts) = spawn_server(vec![r#"{"okaki":"0.0.0"}"#], false);
+        let (addr, _accepts, _requests) = spawn_server(vec![r#"{"okaki":"0.0.0"}"#], false);
         let mut client = MgmtClient::new(&addr).unwrap();
         let response = client.get("/admin/v1/version").unwrap();
         assert_eq!(response.status, 200);
@@ -344,7 +424,7 @@ mod tests {
     #[test]
     fn second_request_reuses_the_connection() {
         // NFR-P-001/005: connection reuse — two GETs, one TCP connection.
-        let (addr, accepts) = spawn_server(vec![r#"{"n":1}"#], false);
+        let (addr, accepts, _requests) = spawn_server(vec![r#"{"n":1}"#], false);
         let mut client = MgmtClient::new(&addr).unwrap();
         assert_eq!(client.get("/admin/v1/version").unwrap().status, 200);
         assert_eq!(client.get("/admin/v1/status").unwrap().status, 200);
@@ -356,11 +436,83 @@ mod tests {
     fn server_close_falls_back_to_a_fresh_connection() {
         // A keep-alive-expired peer closes between requests; the client
         // retries once on a fresh connection without changing the result.
-        let (addr, _accepts) = spawn_server(vec![r#"{"n":1}"#], true);
+        let (addr, _accepts, _requests) = spawn_server(vec![r#"{"n":1}"#], true);
         let mut client = MgmtClient::new(&addr).unwrap();
         assert_eq!(client.get("/admin/v1/version").unwrap().status, 200);
         // The first response said Connection: close, so the next get reconnects.
         assert_eq!(client.get("/admin/v1/version").unwrap().status, 200);
+    }
+
+    #[test]
+    fn post_sends_method_media_type_and_body() {
+        // PR-064b write requests: the request line, JSON media type, and the
+        // exact body reach the server intact (RT-ADMGT-002).
+        let (addr, _accepts, requests) = spawn_server(vec![r#"{"model_id":"m1"}"#], false);
+        let mut client = MgmtClient::new(&addr).unwrap();
+        let response = client
+            .post("/admin/v1/aliases/stable", br#"{"model_id":"m1"}"#)
+            .unwrap();
+        assert_eq!(response.status, 200);
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].starts_with("POST /admin/v1/aliases/stable HTTP/1.1\r\n"));
+        assert!(recorded[0].contains("Content-Type: application/json\r\n"));
+        assert!(recorded[0].ends_with("body={\"model_id\":\"m1\"}"));
+    }
+
+    #[test]
+    fn post_with_empty_body_framed_with_zero_content_length() {
+        // Body-less write requests (load/unload) still send the JSON media
+        // type and `Content-Length: 0` so the SEC-005 guard accepts them.
+        let (addr, _accepts, requests) = spawn_server(vec![r#"{"ok":true}"#], false);
+        let mut client = MgmtClient::new(&addr).unwrap();
+        assert_eq!(
+            client.post("/admin/v1/models/m1/load", b"").unwrap().status,
+            200
+        );
+        let recorded = requests.lock().unwrap();
+        assert!(recorded[0].contains("Content-Type: application/json\r\n"));
+        assert!(recorded[0].contains("Content-Length: 0\r\n"));
+        assert!(recorded[0].ends_with("body="));
+    }
+
+    #[test]
+    fn write_requests_reuse_a_live_connection() {
+        // Two POSTs on one connection: the first body must be consumed by
+        // framing, or the second request head would parse as garbage.
+        let (addr, accepts, requests) = spawn_server(vec![r#"{"ok":true}"#], false);
+        let mut client = MgmtClient::new(&addr).unwrap();
+        assert_eq!(
+            client
+                .post("/admin/v1/models/m1/load", b"{}")
+                .unwrap()
+                .status,
+            200
+        );
+        assert_eq!(
+            client
+                .post("/admin/v1/models/m1/unload", b"{}")
+                .unwrap()
+                .status,
+            200
+        );
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn delete_carries_the_confirm_body() {
+        // RT-ADMGT-003: deletes travel as DELETE with a JSON body.
+        let (addr, _accepts, requests) = spawn_server(vec![r#"{"deleted":"m1"}"#], false);
+        let mut client = MgmtClient::new(&addr).unwrap();
+        let response = client
+            .delete("/admin/v1/models/m1", br#"{"confirm":true}"#)
+            .unwrap();
+        assert_eq!(response.status, 200);
+        let recorded = requests.lock().unwrap();
+        assert!(recorded[0].starts_with("DELETE /admin/v1/models/m1 HTTP/1.1\r\n"));
+        assert!(recorded[0].ends_with("body={\"confirm\":true}"));
     }
 
     #[test]
