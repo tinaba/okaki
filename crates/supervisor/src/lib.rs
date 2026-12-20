@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Channel, Endpoint};
 use tonic::Request;
@@ -49,6 +49,9 @@ pub struct SupervisorConfig {
     pub backoff_initial: Duration,
     pub backoff_max: Duration,
     pub graceful_stop_timeout: Duration,
+    /// Cap on one model Load/Unload RPC: digest verification of a large model
+    /// file happens inside the engine's Load call (PR-064).
+    pub model_call_timeout: Duration,
     /// Extra environment variables for the child (fake-engine tests, proxies).
     pub extra_env: Vec<(String, String)>,
 }
@@ -68,6 +71,7 @@ impl Default for SupervisorConfig {
             backoff_initial: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
             graceful_stop_timeout: Duration::from_secs(10),
+            model_call_timeout: Duration::from_secs(300),
             extra_env: Vec::new(),
         }
     }
@@ -169,10 +173,32 @@ pub fn now_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The OD-12 model locator (design §16): registry identity, the absolute
+/// file path resolved from it, and the model file's SHA-256. The digest —
+/// not the path — is what the engine trusts; both travel on the same Load
+/// call (RT-COMP-007, RT-MEM-001).
+#[derive(Clone, Debug)]
+pub struct ModelLocator {
+    pub registry_id: String,
+    pub file_path: PathBuf,
+    pub digest_sha256: String,
+}
+
+#[derive(Debug)]
 enum CommandMsg {
     Reset,
     Shutdown,
+    /// Issue `Lifecycle.Load` to the running engine (PR-064, OD-12); the
+    /// reply carries the engine's `model_revision` or the typed RPC status.
+    LoadModel {
+        request: pb::LoadRequest,
+        reply: oneshot::Sender<Result<String, tonic::Status>>,
+    },
+    /// Issue `Lifecycle.Unload` to the running engine (PR-064).
+    UnloadModel {
+        plan_id: String,
+        reply: oneshot::Sender<Result<(), tonic::Status>>,
+    },
 }
 
 type StderrTail = Arc<Mutex<Vec<String>>>;
@@ -227,6 +253,60 @@ impl Supervisor {
         let _ = self.inner.cmd_tx.send(CommandMsg::Reset);
     }
 
+    /// Issue `Lifecycle.Load` for an admitted model (PR-064; OD-12 locator,
+    /// design §16). The control plane resolves the registry ID to an absolute
+    /// file path and passes the SHA-256 on the same call; the engine — never
+    /// the control plane — decides whether the locator is trustworthy after
+    /// verifying the digest (RT-ADM-006, RT-MOD-005). Fails closed with
+    /// `FAILED_PRECONDITION` when the engine is not running, and propagates
+    /// the engine's typed RPC status otherwise.
+    // tonic::Status is large by upstream API shape; same allow as the
+    // interceptor helpers below and `fake_engine`.
+    #[allow(clippy::result_large_err)]
+    pub async fn load_model(
+        &self,
+        plan_id: &str,
+        plan_digest: &str,
+        locator: &ModelLocator,
+    ) -> Result<String, tonic::Status> {
+        let (reply, completed) = oneshot::channel();
+        let request = pb::LoadRequest {
+            plan_id: plan_id.to_string(),
+            plan_digest: plan_digest.to_string(),
+            model_registry_id: locator.registry_id.clone(),
+            model_digest_sha256: locator.digest_sha256.clone(),
+            model_file_path: locator.file_path.to_string_lossy().into_owned(),
+        };
+        self.inner
+            .cmd_tx
+            .send(CommandMsg::LoadModel { request, reply })
+            .map_err(|_| {
+                tonic::Status::unavailable("supervisor loop has exited; load not issued")
+            })?;
+        completed
+            .await
+            .map_err(|_| tonic::Status::unavailable("supervisor loop dropped the load command"))?
+    }
+
+    /// Issue `Lifecycle.Unload` for a loaded plan (PR-064). Same fail-closed
+    /// and status-propagation rules as [`Supervisor::load_model`].
+    #[allow(clippy::result_large_err)]
+    pub async fn unload_model(&self, plan_id: &str) -> Result<(), tonic::Status> {
+        let (reply, completed) = oneshot::channel();
+        self.inner
+            .cmd_tx
+            .send(CommandMsg::UnloadModel {
+                plan_id: plan_id.to_string(),
+                reply,
+            })
+            .map_err(|_| {
+                tonic::Status::unavailable("supervisor loop has exited; unload not issued")
+            })?;
+        completed
+            .await
+            .map_err(|_| tonic::Status::unavailable("supervisor loop dropped the unload command"))?
+    }
+
     /// Graceful shutdown: engine first (SHUTDOWN + wait, kill on timeout);
     /// returns once the supervisor loop has exited (PR-021 ordering).
     pub async fn stop(&self) {
@@ -258,6 +338,16 @@ impl Supervisor {
                         })
                         .await;
                         ledger.reset();
+                    }
+                    Some(CommandMsg::LoadModel { reply, .. }) => {
+                        let _ = reply.send(Err(tonic::Status::failed_precondition(
+                            "engine is quarantined; load refused (fail closed)",
+                        )));
+                    }
+                    Some(CommandMsg::UnloadModel { reply, .. }) => {
+                        let _ = reply.send(Err(tonic::Status::failed_precondition(
+                            "engine is quarantined; unload refused (fail closed)",
+                        )));
                     }
                     Some(CommandMsg::Shutdown) | None => {
                         self.set(|s| s.phase = SupervisorPhase::Stopped).await;
@@ -330,11 +420,24 @@ impl Supervisor {
                     tokio::select! {
                         _ = tokio::time::sleep(delay) => {}
                         cmd = cmd_rx.recv() => {
-                            if cmd == Some(CommandMsg::Shutdown) || cmd.is_none() {
-                                self.set(|s| s.phase = SupervisorPhase::Stopped).await;
-                                return;
+                            match cmd {
+                                Some(CommandMsg::Shutdown) | None => {
+                                    self.set(|s| s.phase = SupervisorPhase::Stopped).await;
+                                    return;
+                                }
+                                Some(CommandMsg::LoadModel { reply, .. }) => {
+                                    let _ = reply.send(Err(tonic::Status::failed_precondition(
+                                        "engine is restarting; load refused (fail closed)",
+                                    )));
+                                }
+                                Some(CommandMsg::UnloadModel { reply, .. }) => {
+                                    let _ = reply.send(Err(tonic::Status::failed_precondition(
+                                        "engine is restarting; unload refused (fail closed)",
+                                    )));
+                                }
+                                // Reset while waiting: fall through to a boot now.
+                                _ => {}
                             }
-                            // Reset while waiting: fall through to a boot now.
                         }
                     }
                 }
@@ -572,15 +675,48 @@ impl Supervisor {
         loop {
             tokio::select! {
                 cmd = cmd_rx.recv() => {
-                    if cmd == Some(CommandMsg::Shutdown) || cmd.is_none() {
-                        self.set(|s| s.phase = SupervisorPhase::Stopping).await;
-                        stop_engine(&mut stdin, &mut child, self.inner.config.graceful_stop_timeout)
+                    match cmd {
+                        Some(CommandMsg::Shutdown) | None => {
+                            self.set(|s| s.phase = SupervisorPhase::Stopping).await;
+                            stop_engine(&mut stdin, &mut child, self.inner.config.graceful_stop_timeout)
+                                .await;
+                            lease::clear_lease(&self.inner.config.lease_path);
+                            self.set(|s| s.phase = SupervisorPhase::Stopped).await;
+                            return BootOutcome::Stopped;
+                        }
+                        Some(CommandMsg::LoadModel { request, reply }) => {
+                            let call = tokio::time::timeout(
+                                self.inner.config.model_call_timeout,
+                                lifecycle.load(request),
+                            )
                             .await;
-                        lease::clear_lease(&self.inner.config.lease_path);
-                        self.set(|s| s.phase = SupervisorPhase::Stopped).await;
-                        return BootOutcome::Stopped;
+                            let outcome = match call {
+                                Ok(Ok(resp)) => Ok(resp.into_inner().model_revision),
+                                Ok(Err(status)) => Err(status),
+                                Err(_) => Err(tonic::Status::deadline_exceeded(
+                                    "engine did not answer the load call in time",
+                                )),
+                            };
+                            let _ = reply.send(outcome);
+                        }
+                        Some(CommandMsg::UnloadModel { plan_id, reply }) => {
+                            let call = tokio::time::timeout(
+                                self.inner.config.model_call_timeout,
+                                lifecycle.unload(pb::UnloadRequest { plan_id }),
+                            )
+                            .await;
+                            let outcome = match call {
+                                Ok(Ok(_)) => Ok(()),
+                                Ok(Err(status)) => Err(status),
+                                Err(_) => Err(tonic::Status::deadline_exceeded(
+                                    "engine did not answer the unload call in time",
+                                )),
+                            };
+                            let _ = reply.send(outcome);
+                        }
+                        // Reset while running is a no-op.
+                        Some(CommandMsg::Reset) => {}
                     }
-                    // Reset while running is a no-op.
                 }
                 wait = child.wait() => {
                     lease::clear_lease(&self.inner.config.lease_path);
