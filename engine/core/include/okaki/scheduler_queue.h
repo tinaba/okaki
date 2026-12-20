@@ -68,6 +68,25 @@ struct QueueDequeueResult {
     std::string timeout_error_code;
 };
 
+// Non-mutating view of what dequeue_next would do (design §7.2 composition
+// step): the request selection under current aging, plus the wait-timeout
+// expiry set at `now_ms`. Expiries are reported but NOT removed; the caller
+// removes them via cancel(). This lets the batching loop inspect and reserve
+// KV capacity before committing to removal, so a request whose reservation
+// cannot be granted atomically stays queued with its original arrival
+// position (no aging-clock reset via re-enqueue).
+struct QueuePeekResult {
+    QueueStatus status = QueueStatus::InvalidConfig;
+    // False when the queue holds no (non-expired) request.
+    bool has_next = false;
+    QueuedRequest request;
+    // Waiters whose wait has reached the timeout at `now_ms` (RT-SRV-006),
+    // ascending by request id; the queue is unchanged.
+    std::vector<std::uint64_t> expired;
+    // Registry code name when expired is non-empty, empty otherwise.
+    std::string timeout_error_code;
+};
+
 class SchedulerQueue {
 public:
     explicit SchedulerQueue(SchedulerQueueConfig config);
@@ -90,6 +109,10 @@ public:
     // request: lowest effective priority class (class promoted by aging),
     // FIFO by arrival within equal effective class.
     QueueDequeueResult dequeue_next(std::uint64_t now_ms);
+
+    // Reports the same selection and expiry set as dequeue_next without
+    // mutating the queue; removal is left to cancel().
+    QueuePeekResult peek_next(std::uint64_t now_ms) const;
 
 private:
     struct Entry {

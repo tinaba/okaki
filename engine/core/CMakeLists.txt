@@ -14,6 +14,7 @@ add_library(okaki_core STATIC
   src/model_digest.cpp
   src/kv_block_manager.cpp
   src/scheduler_queue.cpp
+  src/batch_loop.cpp
   src/sampling.cpp
   src/json_constraint.cpp
   src/weight_loader.cpp)
@@ -109,6 +110,10 @@ add_test(NAME sampling_test COMMAND sampling_test)
 add_executable(json_constraint_test tests/json_constraint_test.cpp)
 target_link_libraries(json_constraint_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME json_constraint_test COMMAND json_constraint_test)
+
+add_executable(batch_loop_test tests/batch_loop_test.cpp)
+target_link_libraries(batch_loop_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME batch_loop_test COMMAND batch_loop_test)
 
 # The compatibility evaluator parses the same machine-readable matrix the Rust
 # side validates; skip it where yaml-cpp is absent so the message-only build
