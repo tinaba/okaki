@@ -13,6 +13,7 @@ pub const OKK_ENG_START_FAILED: &str = "OKK-ENG-START-FAILED";
 pub const OKK_BOOT_RACE: &str = "OKK-BOOT-RACE";
 pub const OKK_ENG_CRASH: &str = "OKK-ENG-CRASH";
 pub const OKK_ENG_HANG: &str = "OKK-ENG-HANG";
+pub const OKK_ENG_MODEL_CALL_FAILED: &str = "OKK-ENG-MODEL-CALL-FAILED";
 pub const OKK_SRV_OVERLOADED: &str = "OKK-SRV-OVERLOADED";
 pub const OKK_ADM_0001: &str = "OKK-ADM-0001";
 pub const OKK_ADM_0002: &str = "OKK-ADM-0002";
@@ -30,6 +31,8 @@ pub const OKK_MDL_REG_FILE_ABSENT: &str = "OKK-MDL-REG-FILE-ABSENT";
 pub const OKK_MDL_REG_DIGEST_MISMATCH: &str = "OKK-MDL-REG-DIGEST-MISMATCH";
 pub const OKK_MDL_REG_CONFLICT: &str = "OKK-MDL-REG-CONFLICT";
 pub const OKK_MDL_REG_IO: &str = "OKK-MDL-REG-IO";
+pub const OKK_MDL_REG_NOT_FOUND: &str = "OKK-MDL-REG-NOT-FOUND";
+pub const OKK_MDL_REG_IN_USE: &str = "OKK-MDL-REG-IN-USE";
 pub const OKK_SEC_0103: &str = "OKK-SEC-0103";
 pub const OKK_TPL_UNSUPPORTED: &str = "OKK-TPL-UNSUPPORTED";
 pub const OKK_TPL_LIMIT: &str = "OKK-TPL-LIMIT";
@@ -69,6 +72,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_BOOT_RACE,
     OKK_ENG_CRASH,
     OKK_ENG_HANG,
+    OKK_ENG_MODEL_CALL_FAILED,
     OKK_SRV_OVERLOADED,
     OKK_ADM_0001,
     OKK_ADM_0002,
@@ -86,6 +90,8 @@ pub const ALL_CODES: &[&str] = &[
     OKK_MDL_REG_DIGEST_MISMATCH,
     OKK_MDL_REG_CONFLICT,
     OKK_MDL_REG_IO,
+    OKK_MDL_REG_NOT_FOUND,
+    OKK_MDL_REG_IN_USE,
     OKK_SEC_0103,
     OKK_TPL_UNSUPPORTED,
     OKK_TPL_LIMIT,
@@ -196,6 +202,16 @@ pub const REGISTRY: &[ErrorSpec] = &[
         remediation: "Check GPU state and queue pressure; if the hang repeats, export a diagnostic bundle including the thermal snapshot.",
         kb: "OKK-KB-0008",
         http: 503,
+        runbook: "docs/runbooks/engine-crash-hang.md",
+    },
+    ErrorSpec {
+        code: "OKK-ENG-MODEL-CALL-FAILED",
+        severity: "error",
+        component: "ENG",
+        explanation: "A model lifecycle call (Load or Unload) to the engine failed: the engine returned an error status, or the call did not complete within its time budget.",
+        remediation: "Check engine health with `okakictl status`; a quarantined or restarting engine refuses lifecycle calls. Wait for the supervisor restart or clear the quarantine, then retry.",
+        kb: "OKK-KB-0052",
+        http: 502,
         runbook: "docs/runbooks/engine-crash-hang.md",
     },
     ErrorSpec {
@@ -366,6 +382,26 @@ pub const REGISTRY: &[ErrorSpec] = &[
         remediation: "Fail closed; inspect disk space and registry-database state per the runbook, confirm no partial registration remains, then retry.",
         kb: "OKK-KB-0044",
         http: 500,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-NOT-FOUND",
+        severity: "error",
+        component: "MDL",
+        explanation: "A management operation named a model ID that the registry does not hold as READY (status, delete, alias, load, or unload target lookup). Only registry rows are operable; whatever the filesystem holds is not a registered model.",
+        remediation: "List the registered models (GET /admin/v1/models) and retry with a registered model ID; acquire and register the model first if it was never imported.",
+        kb: "OKK-KB-0051",
+        http: 404,
+        runbook: "docs/runbooks/model-registration-rejected.md",
+    },
+    ErrorSpec {
+        code: "OKK-MDL-REG-IN-USE",
+        severity: "error",
+        component: "MDL",
+        explanation: "A model delete was refused because the applied admission plan still references the model; removing it would leave the applied admission pointing at a model that no longer exists (load-only-after-admission invariant, RT-ADM-006).",
+        remediation: "Unload the model or apply an admission plan for a different model first, then retry the delete with confirm=true.",
+        kb: "OKK-KB-0053",
+        http: 409,
         runbook: "docs/runbooks/model-registration-rejected.md",
     },
     ErrorSpec {

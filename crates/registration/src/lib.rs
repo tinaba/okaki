@@ -36,6 +36,10 @@ use sha2::{Digest, Sha256};
 /// Maximum accepted length of a model ID (single path component).
 pub const MODEL_ID_MAX_LEN: usize = 128;
 
+/// Upper bound for a management alias (RT-ADMGT-002); the alias is a registry
+/// key, not a path, so no further character restriction applies.
+pub const ALIAS_MAX_LEN: usize = 128;
+
 /// Maximum accepted length of the summary architecture name (RT-ADM-002).
 pub const MODEL_SUMMARY_ARCH_MAX_LEN: usize = 128;
 
@@ -146,6 +150,10 @@ pub enum RegistrationError {
     /// The model ID is already `READY` with a different manifest.
     #[error("model {model_id} is already registered with a different manifest")]
     Conflict { model_id: String },
+    /// A management operation named a model ID the registry does not hold as
+    /// `READY` (RT-ADMGT-002): only registry rows are operable.
+    #[error("model {model_id} is not registered READY")]
+    NotFound { model_id: String },
     /// The engine-reported model summary is malformed, or was presented for
     /// a model ID that is not registered READY (RT-ADM-002, OD-7).
     #[error("model summary rejected: {detail}")]
@@ -171,6 +179,7 @@ impl RegistrationError {
                 ErrorCode(codes::OKK_MDL_REG_DIGEST_MISMATCH)
             }
             RegistrationError::Conflict { .. } => ErrorCode(codes::OKK_MDL_REG_CONFLICT),
+            RegistrationError::NotFound { .. } => ErrorCode(codes::OKK_MDL_REG_NOT_FOUND),
             RegistrationError::SummaryInvalid { .. } => ErrorCode(codes::OKK_MDL_SUMMARY_INVALID),
             // Same failure class as a manifest conflict: an immutable ID is
             // already held with different content, so it reuses the
@@ -505,6 +514,13 @@ impl ModelRegistry {
                     summary_json TEXT NOT NULL,
                     summary_digest TEXT NOT NULL,
                     cached_at_unix_ms INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS aliases (
+                    alias TEXT PRIMARY KEY,
+                    -- COLLATE NOCASE mirrors the models table so an alias can
+                    -- never point at a row the case-insensitive registry
+                    -- lookup would refuse.
+                    model_id TEXT NOT NULL COLLATE NOCASE REFERENCES models(model_id)
                 );",
             )
             .map_err(|e| RegistrationError::Io {
@@ -984,6 +1000,118 @@ impl ModelRegistry {
         let _ = self.connection.execute("ROLLBACK", []);
     }
 
+    /// Points `alias` at a registered model, replacing any previous target
+    /// (RT-ADMGT-002, RT-MOD-012; the audit of the switch is the caller's).
+    /// Fails closed when the target model is not registered READY.
+    pub fn set_alias(&self, alias: &str, model_id: &str) -> Result<(), RegistrationError> {
+        if alias.is_empty() || alias.len() > ALIAS_MAX_LEN {
+            return Err(RegistrationError::ManifestInvalid {
+                detail: format!("alias must be 1..{ALIAS_MAX_LEN} characters"),
+            });
+        }
+        if self.get(model_id)?.is_none() {
+            return Err(RegistrationError::NotFound {
+                model_id: model_id.to_string(),
+            });
+        }
+        self.connection
+            .execute(
+                "INSERT OR REPLACE INTO aliases (alias, model_id) VALUES (?1, ?2)",
+                params![alias, model_id],
+            )
+            .map_err(|e| RegistrationError::Io {
+                detail: format!("cannot record alias {alias}: {e}"),
+            })?;
+        Ok(())
+    }
+
+    /// The model ID `alias` currently points at, if any.
+    pub fn alias_of(&self, alias: &str) -> Result<Option<String>, RegistrationError> {
+        let found = self.connection.query_row(
+            "SELECT model_id FROM aliases WHERE alias = ?1",
+            params![alias],
+            |row| row.get::<_, String>(0),
+        );
+        match found {
+            Ok(model_id) => Ok(Some(model_id)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(RegistrationError::Io {
+                detail: format!("cannot read alias {alias}: {e}"),
+            }),
+        }
+    }
+
+    /// All aliases pointing at `model_id`, ordered.
+    pub fn aliases_for(&self, model_id: &str) -> Result<Vec<String>, RegistrationError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT alias FROM aliases WHERE model_id = ?1 ORDER BY alias")
+            .map_err(Self::statement_error)?;
+        let rows = statement
+            .query_map(params![model_id], |row| row.get::<_, String>(0))
+            .map_err(Self::statement_error)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(Self::statement_error)
+    }
+
+    /// Removes the registry row for `model_id` (plus its cached summary and
+    /// aliases) and the model directory under `models_root` (RT-ADMGT-002).
+    /// The database rows go first in one transaction; the directory removal
+    /// follows and never follows a symlink (SEC-007). Returns the removed row
+    /// when there was one, `Ok(None)` when the model was not registered.
+    pub fn unregister(
+        &self,
+        model_id: &str,
+        models_root: &Path,
+    ) -> Result<Option<RegisteredModel>, RegistrationError> {
+        let Some(removed) = self.get(model_id)? else {
+            return Ok(None);
+        };
+        self.connection
+            .execute("BEGIN", [])
+            .map_err(Self::statement_error)?;
+        let result = (|| -> Result<(), RegistrationError> {
+            self.connection
+                .execute("DELETE FROM aliases WHERE model_id = ?1", params![model_id])
+                .map_err(Self::statement_error)?;
+            self.connection
+                .execute(
+                    "DELETE FROM model_summaries WHERE model_id = ?1",
+                    params![model_id],
+                )
+                .map_err(Self::statement_error)?;
+            self.connection
+                .execute("DELETE FROM models WHERE model_id = ?1", params![model_id])
+                .map_err(Self::statement_error)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = self.connection.execute("ROLLBACK", []);
+        }
+        result?;
+        self.connection
+            .execute("COMMIT", [])
+            .map_err(Self::statement_error)?;
+        // The directory is removed after the row commit: a crash in between
+        // leaves an unregistered directory, which `register` already refuses
+        // and `sweep_temp` never touches (it is not `.tmp-*`), so the orphan
+        // is visible to the operator instead of silently reused.
+        let dir = models_root.join(&removed.model_id);
+        if dir.exists() || fs::symlink_metadata(&dir).is_ok() {
+            ensure_no_symlink(models_root, &dir)?;
+            if dir.is_symlink() {
+                fs::remove_dir(&dir).map_err(|e| RegistrationError::Io {
+                    detail: format!("cannot remove symlinked model directory: {e}"),
+                })?;
+            } else {
+                fs::remove_dir_all(&dir).map_err(|e| RegistrationError::Io {
+                    detail: format!("cannot remove model directory {}: {e}", dir.display()),
+                })?;
+            }
+        }
+        Ok(Some(removed))
+    }
+
     /// Removes `.tmp-*` directories under `models_root` whose last-modified
     /// time is older than `max_age_secs` (the age-limited cleanup half of
     /// the invisible-commit design). Returns the removed directory names.
@@ -1132,5 +1260,110 @@ mod tests {
 
         drop(registry);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Registers a real model: writes staged files matching a fresh
+    /// manifest's sizes and digests, then runs the full `register` flow.
+    fn seed_registered(
+        registry: &ModelRegistry,
+        model_id: &str,
+        models_root: &Path,
+    ) -> (RegisteredModel, std::path::PathBuf) {
+        let staged = std::env::temp_dir().join(format!(
+            "okaki-registration-staged-{}-{}",
+            model_id,
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&staged).unwrap();
+        let mut manifest = test_manifest(model_id);
+        for file in &mut manifest.files {
+            let content = vec![b'x'; file.bytes as usize];
+            fs::write(staged.join(&file.relative_path), &content).unwrap();
+            file.sha256 = format!("{:x}", Sha256::digest(&content));
+        }
+        let registered = registry
+            .register(&manifest, &staged, models_root)
+            .expect("seeded registration succeeds");
+        (registered, staged)
+    }
+
+    #[test]
+    fn aliases_switch_and_resolve() {
+        let root = std::env::temp_dir().join(format!(
+            "okaki-registration-alias-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let registry = ModelRegistry::open_in_memory();
+
+        assert!(matches!(
+            registry.set_alias("small", "missing"),
+            Err(RegistrationError::NotFound { .. })
+        ));
+        assert!(registry.set_alias("", "x").is_err());
+
+        let (first, staged1) = seed_registered(&registry, "first", &root);
+        let (second, staged2) = seed_registered(&registry, "second", &root);
+        registry.set_alias("small", &first.model_id).unwrap();
+        assert_eq!(
+            registry.alias_of("small").unwrap().as_deref(),
+            Some("first")
+        );
+
+        // Switching the alias replaces the previous target (RT-ADMGT-002).
+        registry.set_alias("small", &second.model_id).unwrap();
+        assert_eq!(
+            registry.alias_of("small").unwrap().as_deref(),
+            Some("second")
+        );
+        assert!(registry.aliases_for(&first.model_id).unwrap().is_empty());
+        assert_eq!(
+            registry.aliases_for(&second.model_id).unwrap(),
+            vec!["small".to_string()]
+        );
+        assert_eq!(registry.alias_of("nope").unwrap(), None);
+
+        drop(registry);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&staged1);
+        let _ = fs::remove_dir_all(&staged2);
+    }
+
+    #[test]
+    fn unregister_removes_row_alias_and_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "okaki-registration-unregister-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let registry = ModelRegistry::open_in_memory();
+        let (registered, staged) = seed_registered(&registry, "doomed", &root);
+        let dir = root.join(&registered.model_id);
+        assert!(dir.is_dir());
+        registry
+            .set_alias("gone-soon", &registered.model_id)
+            .unwrap();
+
+        let removed = registry.unregister(&registered.model_id, &root).unwrap();
+        assert_eq!(removed.map(|r| r.model_id).as_deref(), Some("doomed"));
+        assert!(registry.get(&registered.model_id).unwrap().is_none());
+        assert!(registry.alias_of("gone-soon").unwrap().is_none());
+        assert!(!dir.exists(), "the model directory must be removed");
+        // Idempotent: unregistering an unknown model is not an error.
+        assert!(registry
+            .unregister(&registered.model_id, &root)
+            .unwrap()
+            .is_none());
+
+        drop(registry);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&staged);
     }
 }

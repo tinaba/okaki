@@ -18,9 +18,13 @@ use okaki_precheck::{
     evaluate as evaluate_precheck, GateAcceptance, PrecheckFinding, PrecheckReport, PrecheckRequest,
 };
 use okaki_proto::engine::v1::EngineState;
+use okaki_registration::{
+    CachedSummary, ModelRegistry, ReadyManifest, RegisteredModel, RegistrationError,
+};
 use okaki_staging::{StagingArea, StagingEntry, StagingError};
 use okaki_supervisor::{
-    now_unix_ms, AuditSink, EngineStatus, Supervisor, SupervisorConfig, SupervisorPhase,
+    now_unix_ms, AuditSink, EngineStatus, ModelLocator, Supervisor, SupervisorConfig,
+    SupervisorPhase,
 };
 use plan_history::{AppliedAdmission, PlanHistoryStore, PlanSummary};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -88,6 +92,20 @@ struct ModelSurfaceState {
 struct StagingState {
     area: Arc<Mutex<StagingArea>>,
     audit: Arc<Mutex<AuditStore>>,
+}
+
+/// Model-registry management state (PR-064, RT-ADMGT-002, design §5.2).
+/// Unlike the PRECHECK and staging surfaces this one carries a supervisor
+/// handle: `load`/`unload` issue engine lifecycle commands with the OD-12
+/// locator (registry ID + committed file path + SHA-256) resolved from the
+/// registry row — the deferred part of DEC-20261218-02.
+#[derive(Clone)]
+struct ModelRegistryState {
+    registry: Arc<Mutex<ModelRegistry>>,
+    models_root: PathBuf,
+    plans: Arc<Mutex<PlanHistoryStore>>,
+    audit: Arc<Mutex<AuditStore>>,
+    supervisor: Supervisor,
 }
 
 /// Bridges supervisor lifecycle audit events into the daemon's audit store.
@@ -1516,14 +1534,759 @@ fn staging_router(services: StagingState) -> Router {
         .with_state(services)
 }
 
+/// A registry row as served by the management API: manifest identity fields
+/// plus the aliases currently resolving to it (RT-ADMGT-002).
+#[derive(Serialize)]
+struct ModelRecordResponse {
+    model_id: String,
+    source_url: String,
+    immutable_revision: String,
+    manifest_digest: String,
+    format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quantization: Option<String>,
+    registered_at_unix_ms: u64,
+    aliases: Vec<String>,
+}
+
+/// The cached engine-reported model geometry (RT-ADM-002) as served by the
+/// management API, with its digest so an operator can pin it.
+#[derive(Serialize)]
+struct CachedSummaryView {
+    architecture: String,
+    block_count: u32,
+    embedding_length: u32,
+    vocabulary_size: u32,
+    context_length: u32,
+    per_layer_weight_bytes: u64,
+    non_layer_weight_bytes: u64,
+    summary_digest: String,
+}
+
+impl From<CachedSummary> for CachedSummaryView {
+    fn from(summary: CachedSummary) -> Self {
+        Self {
+            architecture: summary.summary.architecture,
+            block_count: summary.summary.block_count,
+            embedding_length: summary.summary.embedding_length,
+            vocabulary_size: summary.summary.vocabulary_size,
+            context_length: summary.summary.context_length,
+            per_layer_weight_bytes: summary.summary.per_layer_weight_bytes,
+            non_layer_weight_bytes: summary.summary.non_layer_weight_bytes,
+            summary_digest: summary.summary_digest,
+        }
+    }
+}
+
+/// The applied admission (when it targets the model) that gates
+/// `load`/`unload` (RT-ADM-006).
+#[derive(Serialize)]
+struct AppliedAdmissionView {
+    plan_id: String,
+    plan_digest: String,
+    model_id: String,
+    applied_at: String,
+}
+
+impl From<&AppliedAdmission> for AppliedAdmissionView {
+    fn from(admission: &AppliedAdmission) -> Self {
+        Self {
+            plan_id: admission.plan_id.clone(),
+            plan_digest: admission.plan_digest.clone(),
+            model_id: admission.model_id.clone(),
+            applied_at: admission.applied_at.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ModelStatusResponse {
+    #[serde(flatten)]
+    model: ModelRecordResponse,
+    cached_summary: Option<CachedSummaryView>,
+    applied_admission: Option<AppliedAdmissionView>,
+}
+
+/// The `import` request: a READY manifest validated by the registration
+/// crate plus the staged directory that holds its verified bytes (design
+/// §8 steps 4-5). The body parses into a closed schema and is size-bounded
+/// like every other operator JSON surface.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelImportBody {
+    manifest: ReadyManifest,
+    staged_dir: String,
+}
+
+#[derive(Serialize)]
+struct ModelLoadResponse {
+    model_id: String,
+    model_revision: String,
+}
+
+/// Destructive-delete confirmation (RT-ADMGT-003), following the
+/// `admin_engine_reset` convention: a missing or false `confirm` is refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelDeleteBody {
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// The alias-switch body: the canonical model ID the alias must resolve to
+/// (design §5.2 `/admin/v1/aliases/{alias}`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AliasSwitchBody {
+    model_id: String,
+}
+
+/// Maps a registration-crate error onto its registry HTTP mapping (design
+/// §5.1): manifest/summary rejections 422, absent rows 404, digest and ID
+/// conflicts 409, storage failures 500 — all carrying the registry code.
+fn registry_http_error(err: RegistrationError) -> (StatusCode, Json<ApiError>) {
+    let status = match &err {
+        RegistrationError::ManifestInvalid { .. } | RegistrationError::SummaryInvalid { .. } => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        RegistrationError::FileAbsent { .. } | RegistrationError::NotFound { .. } => {
+            StatusCode::NOT_FOUND
+        }
+        RegistrationError::DigestMismatch { .. }
+        | RegistrationError::Conflict { .. }
+        | RegistrationError::SummaryConflict { .. } => StatusCode::CONFLICT,
+        RegistrationError::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(ApiError {
+            code: err.code().get(),
+            message: err.to_string(),
+        }),
+    )
+}
+
+fn plan_store_http_error(err: OkakiError) -> (StatusCode, Json<ApiError>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ApiError {
+            code: err.code.get(),
+            message: err.message,
+        }),
+    )
+}
+
+/// Maps a failed engine lifecycle call (load/unload) onto the registry's
+/// 502 mapping for `OKK-ENG-MODEL-CALL-FAILED`. Fail closed: an engine
+/// failure is never swallowed, retried silently, or rewritten to success.
+fn engine_call_http_error(status: tonic::Status) -> (StatusCode, Json<ApiError>) {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(ApiError {
+            code: codes::OKK_ENG_MODEL_CALL_FAILED,
+            message: status.message().to_string(),
+        }),
+    )
+}
+
+fn model_not_found(model_id: &str) -> (StatusCode, Json<ApiError>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(ApiError {
+            code: codes::OKK_MDL_REG_NOT_FOUND,
+            message: format!("model '{model_id}' is not registered READY"),
+        }),
+    )
+}
+
+/// The RT-ADM-006 gate refusal: `load`/`unload` require an applied
+/// admission for the model; without one the control plane has no permission
+/// proof to act on.
+fn admission_gate_error(model_id: &str) -> (StatusCode, Json<ApiError>) {
+    (
+        StatusCode::CONFLICT,
+        Json(ApiError {
+            code: codes::OKK_ADM_0007,
+            message: format!(
+                "no admission plan is applied; '{model_id}' cannot be loaded or unloaded (RT-ADM-006)"
+            ),
+        }),
+    )
+}
+
+fn model_record(
+    registry: &ModelRegistry,
+    model: &RegisteredModel,
+) -> Result<ModelRecordResponse, (StatusCode, Json<ApiError>)> {
+    Ok(ModelRecordResponse {
+        model_id: model.model_id.clone(),
+        source_url: model.manifest.source_url.clone(),
+        immutable_revision: model.manifest.immutable_revision.clone(),
+        manifest_digest: model.manifest_digest.clone(),
+        format: model.manifest.format.clone(),
+        quantization: model.manifest.quantization.clone(),
+        registered_at_unix_ms: model.registered_at_unix_ms,
+        aliases: registry
+            .aliases_for(&model.model_id)
+            .map_err(registry_http_error)?,
+    })
+}
+
+/// GET /admin/v1/models — every READY registry row (RT-ADMGT-002).
+async fn admin_models_list(
+    State(services): State<ModelRegistryState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let registry = services.registry.lock().unwrap();
+    let models = registry.list().map_err(registry_http_error)?;
+    let mut records = Vec::with_capacity(models.len());
+    for model in &models {
+        records.push(model_record(&registry, model)?);
+    }
+    Ok(Json(serde_json::json!({ "models": records })))
+}
+
+/// POST /admin/v1/models — commit a staged, verified model into the
+/// registry (RT-MOD-005/006, RT-ADMGT-002). Registration is idempotent for
+/// identical manifests and every outcome is audited.
+async fn admin_models_import(
+    State(services): State<ModelRegistryState>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Result<Json<ModelRecordResponse>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
+    let req: ModelImportBody = serde_json::from_slice(&body).map_err(|err| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: format!("invalid request body: {err}"),
+            }),
+        )
+    })?;
+    let staged_dir = PathBuf::from(&req.staged_dir);
+    if !staged_dir.is_absolute() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_MDL_REG_MANIFEST_INVALID,
+                message: "staged_dir must be an absolute path (SEC-007)".to_string(),
+            }),
+        ));
+    }
+    let model_id = req.manifest.model_id.clone();
+    let registered = {
+        let registry = services.registry.lock().unwrap();
+        registry
+            .register(&req.manifest, &staged_dir, &services.models_root)
+            .map_err(|err| {
+                let _ = services.audit.lock().unwrap().record(
+                    "operator",
+                    "admin.models.import",
+                    &model_id,
+                    "rejected",
+                    None,
+                    Some(&err.to_string()),
+                );
+                registry_http_error(err)
+            })?
+    };
+    services
+        .audit
+        .lock()
+        .unwrap()
+        .record(
+            "operator",
+            "admin.models.import",
+            &registered.model_id,
+            "ok",
+            None,
+            Some(&format!("manifest digest {}", registered.manifest_digest)),
+        )
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiError {
+                    code: err.code.get(),
+                    message: format!(
+                        "audit append failed; import result not recorded: {}",
+                        err.message
+                    ),
+                }),
+            )
+        })?;
+    let registry = services.registry.lock().unwrap();
+    Ok(Json(model_record(&registry, &registered)?))
+}
+
+/// GET /admin/v1/models/{model_id}/status — the registry row, its aliases,
+/// the cached engine-reported geometry, and the applied admission that
+/// gates load/unload (RT-ADMGT-002).
+async fn admin_models_status(
+    State(services): State<ModelRegistryState>,
+    Path(model_id): Path<String>,
+) -> Result<Json<ModelStatusResponse>, (StatusCode, Json<ApiError>)> {
+    let registry = services.registry.lock().unwrap();
+    let model = registry
+        .get(&model_id)
+        .map_err(registry_http_error)?
+        .ok_or_else(|| model_not_found(&model_id))?;
+    let cached_summary = registry
+        .summary(&model.model_id)
+        .map_err(registry_http_error)?
+        .map(CachedSummaryView::from);
+    let record = model_record(&registry, &model)?;
+    drop(registry);
+    let applied_admission = services
+        .plans
+        .lock()
+        .unwrap()
+        .get_applied()
+        .map_err(plan_store_http_error)?
+        .filter(|admission| admission.model_id.eq_ignore_ascii_case(&model.model_id))
+        .map(|admission| AppliedAdmissionView::from(&admission));
+    Ok(Json(ModelStatusResponse {
+        model: record,
+        cached_summary,
+        applied_admission,
+    }))
+}
+
+/// DELETE /admin/v1/models/{model_id} — unregister a READY model and
+/// remove its committed directory (RT-ADMGT-002). Confirmation is required
+/// (RT-ADMGT-003), and a model referenced by the applied admission is
+/// refused 409 `OKK-MDL-REG-IN-USE` (RT-ADM-004): unload and invalidate
+/// that admission first.
+async fn admin_models_delete(
+    State(services): State<ModelRegistryState>,
+    Path(model_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
+    let req: ModelDeleteBody = serde_json::from_slice(&body).map_err(|err| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: format!("invalid request body: {err}"),
+            }),
+        )
+    })?;
+    if !req.confirm {
+        let _ = services.audit.lock().unwrap().record(
+            "operator",
+            "admin.models.delete",
+            &model_id,
+            "rejected",
+            None,
+            Some("confirm=true required (OKK-ADM-0001)"),
+        );
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                code: codes::OKK_ADM_0001,
+                message: "model delete requires confirm=true in the JSON body".to_string(),
+            }),
+        ));
+    }
+    let registered = {
+        let registry = services.registry.lock().unwrap();
+        match registry.get(&model_id).map_err(registry_http_error)? {
+            Some(model) => model,
+            None => return Err(model_not_found(&model_id)),
+        }
+    };
+    let applied = services
+        .plans
+        .lock()
+        .unwrap()
+        .get_applied()
+        .map_err(plan_store_http_error)?;
+    if let Some(admission) = &applied {
+        if admission
+            .model_id
+            .eq_ignore_ascii_case(&registered.model_id)
+        {
+            let _ = services.audit.lock().unwrap().record(
+                "operator",
+                "admin.models.delete",
+                &registered.model_id,
+                "rejected",
+                None,
+                Some("model is referenced by the applied admission"),
+            );
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError {
+                    code: codes::OKK_MDL_REG_IN_USE,
+                    message: format!(
+                        "model '{}' is referenced by applied admission plan '{}'; unload it and invalidate the admission first",
+                        registered.model_id, admission.plan_id
+                    ),
+                }),
+            ));
+        }
+    }
+    let removed = services
+        .registry
+        .lock()
+        .unwrap()
+        .unregister(&registered.model_id, &services.models_root)
+        .map_err(|err| {
+            let _ = services.audit.lock().unwrap().record(
+                "operator",
+                "admin.models.delete",
+                &registered.model_id,
+                "rejected",
+                None,
+                Some(&err.to_string()),
+            );
+            registry_http_error(err)
+        })?;
+    match removed {
+        Some(removed) => {
+            services
+                .audit
+                .lock()
+                .unwrap()
+                .record(
+                    "operator",
+                    "admin.models.delete",
+                    &removed.model_id,
+                    "ok",
+                    None,
+                    Some(&format!("manifest digest {}", removed.manifest_digest)),
+                )
+                .map_err(|err| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiError {
+                            code: err.code.get(),
+                            message: format!(
+                                "audit append failed; delete result not recorded: {}",
+                                err.message
+                            ),
+                        }),
+                    )
+                })?;
+            Ok(Json(serde_json::json!({
+                "status": "removed",
+                "model_id": removed.model_id,
+            })))
+        }
+        None => Err(model_not_found(&model_id)),
+    }
+}
+
+/// POST /admin/v1/models/{model_id}/load — issue the engine Load lifecycle
+/// command with the OD-12 locator resolved from the registry row (registry
+/// ID + committed file path + SHA-256; DEC-20261218-02). The applied
+/// admission is the permission proof (RT-ADM-006): load is refused 409
+/// `OKK-ADM-0007` when no admission is applied or it targets another model.
+async fn admin_models_load(
+    State(services): State<ModelRegistryState>,
+    Path(model_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<ModelLoadResponse>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
+    let admission = match services
+        .plans
+        .lock()
+        .unwrap()
+        .get_applied()
+        .map_err(plan_store_http_error)?
+    {
+        None => return Err(admission_gate_error(&model_id)),
+        Some(admission) if !admission.model_id.eq_ignore_ascii_case(&model_id) => {
+            let _ = services.audit.lock().unwrap().record(
+                "operator",
+                "admin.models.load",
+                &model_id,
+                "rejected",
+                None,
+                Some("the applied admission targets another model"),
+            );
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError {
+                    code: codes::OKK_ADM_0007,
+                    message: format!(
+                        "applied admission plan '{}' targets model '{}', not '{model_id}'",
+                        admission.plan_id, admission.model_id
+                    ),
+                }),
+            ));
+        }
+        Some(admission) => admission,
+    };
+    let registered = {
+        let registry = services.registry.lock().unwrap();
+        registry
+            .get(&model_id)
+            .map_err(registry_http_error)?
+            .ok_or_else(|| model_not_found(&model_id))?
+    };
+    // The GGUF payload file is the engine's load target; a manifest without
+    // one cannot be loaded and is refused 422 rather than guessed (fail
+    // closed, RT-MOD-004).
+    let gguf = registered
+        .manifest
+        .files
+        .iter()
+        .find(|file| file.relative_path.to_ascii_lowercase().ends_with(".gguf"))
+        .ok_or_else(|| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ApiError {
+                    code: codes::OKK_MDL_REG_MANIFEST_INVALID,
+                    message: format!("manifest for '{model_id}' declares no .gguf file to load"),
+                }),
+            )
+        })?;
+    let locator = ModelLocator {
+        registry_id: registered.model_id.clone(),
+        file_path: services
+            .models_root
+            .join(&registered.model_id)
+            .join(&gguf.relative_path),
+        digest_sha256: gguf.sha256.clone(),
+    };
+    match services
+        .supervisor
+        .load_model(&admission.plan_id, &admission.plan_digest, &locator)
+        .await
+    {
+        Ok(model_revision) => {
+            services
+                .audit
+                .lock()
+                .unwrap()
+                .record(
+                    "operator",
+                    "admin.models.load",
+                    &registered.model_id,
+                    "ok",
+                    None,
+                    Some(&format!(
+                        "plan {} revision {model_revision}",
+                        admission.plan_id
+                    )),
+                )
+                .map_err(|err| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiError {
+                            code: err.code.get(),
+                            message: format!(
+                                "audit append failed; load result not recorded: {}",
+                                err.message
+                            ),
+                        }),
+                    )
+                })?;
+            Ok(Json(ModelLoadResponse {
+                model_id: registered.model_id,
+                model_revision,
+            }))
+        }
+        Err(status) => {
+            let _ = services.audit.lock().unwrap().record(
+                "operator",
+                "admin.models.load",
+                &registered.model_id,
+                "rejected",
+                None,
+                Some(&status.to_string()),
+            );
+            Err(engine_call_http_error(status))
+        }
+    }
+}
+
+/// POST /admin/v1/models/{model_id}/unload — issue the engine Unload
+/// lifecycle command for the plan the applied admission carries. Same
+/// RT-ADM-006 gate as load: without an applied admission there is no
+/// plan-bound unload to issue, and the engine is left untouched.
+async fn admin_models_unload(
+    State(services): State<ModelRegistryState>,
+    Path(model_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
+    let admission = match services
+        .plans
+        .lock()
+        .unwrap()
+        .get_applied()
+        .map_err(plan_store_http_error)?
+    {
+        None => return Err(admission_gate_error(&model_id)),
+        Some(admission) if !admission.model_id.eq_ignore_ascii_case(&model_id) => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError {
+                    code: codes::OKK_ADM_0007,
+                    message: format!(
+                        "applied admission plan '{}' targets model '{}', not '{model_id}'",
+                        admission.plan_id, admission.model_id
+                    ),
+                }),
+            ));
+        }
+        Some(admission) => admission,
+    };
+    let registered = {
+        let registry = services.registry.lock().unwrap();
+        registry
+            .get(&model_id)
+            .map_err(registry_http_error)?
+            .ok_or_else(|| model_not_found(&model_id))?
+    };
+    match services.supervisor.unload_model(&admission.plan_id).await {
+        Ok(()) => {
+            services
+                .audit
+                .lock()
+                .unwrap()
+                .record(
+                    "operator",
+                    "admin.models.unload",
+                    &registered.model_id,
+                    "ok",
+                    None,
+                    Some(&format!("plan {}", admission.plan_id)),
+                )
+                .map_err(|err| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiError {
+                            code: err.code.get(),
+                            message: format!(
+                                "audit append failed; unload result not recorded: {}",
+                                err.message
+                            ),
+                        }),
+                    )
+                })?;
+            Ok(Json(serde_json::json!({
+                "status": "unloaded",
+                "model_id": registered.model_id,
+            })))
+        }
+        Err(status) => {
+            let _ = services.audit.lock().unwrap().record(
+                "operator",
+                "admin.models.unload",
+                &registered.model_id,
+                "rejected",
+                None,
+                Some(&status.to_string()),
+            );
+            Err(engine_call_http_error(status))
+        }
+    }
+}
+
+/// POST /admin/v1/aliases/{alias} — switch what an alias resolves to
+/// (design §5.2). The switch is atomic in the registry, audited, and
+/// refuses unknown model IDs 404 `OKK-MDL-REG-NOT-FOUND`.
+async fn admin_alias_switch(
+    State(services): State<ModelRegistryState>,
+    Path(alias): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    ensure_local_json_request(&headers)?;
+    let req: AliasSwitchBody = serde_json::from_slice(&body).map_err(|err| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: format!("invalid request body: {err}"),
+            }),
+        )
+    })?;
+    {
+        let registry = services.registry.lock().unwrap();
+        registry.set_alias(&alias, &req.model_id).map_err(|err| {
+            let _ = services.audit.lock().unwrap().record(
+                "operator",
+                "admin.aliases.switch",
+                &alias,
+                "rejected",
+                None,
+                Some(&err.to_string()),
+            );
+            registry_http_error(err)
+        })?;
+    }
+    services
+        .audit
+        .lock()
+        .unwrap()
+        .record(
+            "operator",
+            "admin.aliases.switch",
+            &alias,
+            "ok",
+            None,
+            Some(&req.model_id),
+        )
+        .map_err(|err| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiError {
+                    code: err.code.get(),
+                    message: format!(
+                        "audit append failed; alias switch result not recorded: {}",
+                        err.message
+                    ),
+                }),
+            )
+        })?;
+    Ok(Json(serde_json::json!({
+        "alias": alias,
+        "model_id": req.model_id,
+    })))
+}
+
+/// The model-registry management routes (RT-ADMGT-002, design §5.2). These
+/// are nested at `/admin/v1/models` alongside the PRECHECK router: the
+/// static PRECHECK paths win over the `/{model_id}` capture in matchit, and
+/// the collection route `"/"` rewrites to the nest prefix itself.
+fn models_admin_router(services: ModelRegistryState) -> Router {
+    Router::new()
+        .route("/", get(admin_models_list).post(admin_models_import))
+        .route("/{model_id}", delete(admin_models_delete))
+        .route("/{model_id}/status", get(admin_models_status))
+        .route("/{model_id}/load", post(admin_models_load))
+        .route("/{model_id}/unload", post(admin_models_unload))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            MAX_ADM_APPLY_BODY_BYTES,
+        ))
+        .with_state(services)
+}
+
+/// The alias-switch route (design §5.2), nested at `/admin/v1/aliases`.
+fn aliases_router(services: ModelRegistryState) -> Router {
+    Router::new()
+        .route("/{alias}", post(admin_alias_switch))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            MAX_ADM_APPLY_BODY_BYTES,
+        ))
+        .with_state(services)
+}
+
 fn app_router(
     state: AppState,
     plan_history: Arc<Mutex<PlanHistoryStore>>,
     model_store: ModelStore,
     staging_area: Arc<Mutex<StagingArea>>,
+    model_registry: ModelRegistry,
+    models_root: PathBuf,
 ) -> Router {
     let admission = AdmissionState {
-        store: plan_history,
+        store: plan_history.clone(),
         audit: state.audit.clone(),
     };
     let models = ModelSurfaceState {
@@ -1533,6 +2296,13 @@ fn app_router(
     let staging = StagingState {
         area: staging_area,
         audit: state.audit.clone(),
+    };
+    let models_admin = ModelRegistryState {
+        registry: Arc::new(Mutex::new(model_registry)),
+        models_root,
+        plans: plan_history,
+        audit: state.audit.clone(),
+        supervisor: state.supervisor.clone(),
     };
     Router::new()
         .route("/healthz", get(healthz))
@@ -1544,6 +2314,11 @@ fn app_router(
         .with_state(state)
         .nest("/admin/v1/admission", admission_router(admission))
         .nest("/admin/v1/models", model_router(models))
+        .nest(
+            "/admin/v1/models",
+            models_admin_router(models_admin.clone()),
+        )
+        .nest("/admin/v1/aliases", aliases_router(models_admin))
         .nest("/admin/v1/staging", staging_router(staging))
         .layer(middleware::from_fn(correlation_id_middleware))
 }
@@ -1735,6 +2510,15 @@ async fn run() -> Result<(), OkakiError> {
         })?,
     ));
 
+    // Model registry (PR-064, RT-MOD-011/RT-ADMGT-002): opened fail-closed
+    // next to the audit store so the management surface never serves without
+    // its registry; committed model bytes live under the sibling models root.
+    let model_registry = ModelRegistry::open(default_state_dir().join("model-registry.db"))
+        .map_err(|e| {
+            let code = e.code();
+            OkakiError::new(code, format!("failed to open model registry: {e}"))
+        })?;
+
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         OkakiError::new(
             ErrorCode(codes::OKK_SEC_0101),
@@ -1750,7 +2534,15 @@ async fn run() -> Result<(), OkakiError> {
 
     axum::serve(
         listener,
-        app_router(state, plan_history, model_store, staging_area).into_make_service(),
+        app_router(
+            state,
+            plan_history,
+            model_store,
+            staging_area,
+            model_registry,
+            default_state_dir().join("models"),
+        )
+        .into_make_service(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await
@@ -3103,6 +3895,391 @@ mod tests {
         .unwrap()
         .map(Result::unwrap)
         .collect()
+    }
+
+    // --- PR-064: model registry management surface (RT-ADMGT-002) ---
+
+    struct RegistryEnv {
+        router: Router,
+        admin_state: ModelRegistryState,
+        audit: Arc<Mutex<AuditStore>>,
+        registry: Arc<Mutex<ModelRegistry>>,
+        plans: Arc<Mutex<PlanHistoryStore>>,
+        models_root: PathBuf,
+    }
+
+    impl RegistryEnv {
+        fn cleanup(self) {
+            let _ = std::fs::remove_dir_all(&self.models_root);
+        }
+    }
+
+    async fn registry_env() -> RegistryEnv {
+        let audit = Arc::new(Mutex::new(
+            AuditStore::open(&PathBuf::from(":memory:")).expect("in-memory audit store"),
+        ));
+        let registry = Arc::new(Mutex::new(ModelRegistry::open_in_memory()));
+        let plans = Arc::new(Mutex::new(
+            PlanHistoryStore::open(&PathBuf::from(":memory:")).expect("in-memory plan history"),
+        ));
+        let models_root =
+            std::env::temp_dir().join(format!("okakid-models-admin-{}", Uuid::new_v4()));
+        // The supervisor is real but its engine binary never exists: every
+        // lifecycle call fails closed, which is exactly the surface under
+        // test here (gates and fail-closed engine errors).
+        let supervisor = Supervisor::start(
+            SupervisorConfig {
+                binary_path: models_root.join("no-such-engine"),
+                matrix_path: models_root.join("no-such-matrix.yaml"),
+                lease_path: models_root.join("engine.lease"),
+                ..SupervisorConfig::default()
+            },
+            Arc::new(DaemonAuditSink {
+                store: audit.clone(),
+            }),
+        )
+        .await;
+        let admin_state = ModelRegistryState {
+            registry: registry.clone(),
+            models_root: models_root.clone(),
+            plans: plans.clone(),
+            audit: audit.clone(),
+            supervisor,
+        };
+        let router = Router::new()
+            .nest("/admin/v1/models", models_admin_router(admin_state.clone()))
+            .nest("/admin/v1/aliases", aliases_router(admin_state.clone()));
+        RegistryEnv {
+            router,
+            admin_state,
+            audit,
+            registry,
+            plans,
+            models_root,
+        }
+    }
+
+    /// Stages a fake GGUF file with a real SHA-256 and builds the matching
+    /// READY manifest, so `register()`'s verification path runs for real.
+    fn staged_model_dir(root: &std::path::Path, model_id: &str) -> (PathBuf, ReadyManifest) {
+        let staged_dir = root.join("staged").join(model_id);
+        std::fs::create_dir_all(&staged_dir).unwrap();
+        let bytes = b"fake gguf payload for okakid registry tests".to_vec();
+        std::fs::write(staged_dir.join("model.gguf"), &bytes).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let manifest = ReadyManifest {
+            model_id: model_id.to_string(),
+            source_url: "file:///models/test-model.gguf".to_string(),
+            immutable_revision: "rev-1".to_string(),
+            files: vec![okaki_registration::ManifestFile {
+                relative_path: "model.gguf".to_string(),
+                sha256: digest,
+                bytes: bytes.len() as u64,
+            }],
+            format: "gguf".to_string(),
+            quantization: Some("Q4_K_M".to_string()),
+            tokenizer_identity: "sha256:tokenizer-identity".to_string(),
+            chat_template_identity: "sha256:template-identity".to_string(),
+            license_metadata: "mit".to_string(),
+            acquired_at_unix_ms: 1_700_000_000_000,
+            tool_version: "okaki-test".to_string(),
+        };
+        (staged_dir, manifest)
+    }
+
+    async fn json_request(
+        method: axum::http::Method,
+        router: Router,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    async fn import_test_model(env: &RegistryEnv, model_id: &str) -> serde_json::Value {
+        let (staged_dir, manifest) = staged_model_dir(&env.models_root, model_id);
+        let body = serde_json::json!({
+            "manifest": manifest,
+            "staged_dir": staged_dir.to_string_lossy(),
+        });
+        let (status, body) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/models",
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "import failed: {body}");
+        body
+    }
+
+    fn applied_admission_for(model_id: &str) -> AppliedAdmission {
+        AppliedAdmission {
+            plan_id: format!("plan-{model_id}"),
+            applied_at: "2026-12-20T00:00:00Z".to_string(),
+            model_id: model_id.to_string(),
+            model_revision: "rev-1".to_string(),
+            plan_digest: "digest-1".to_string(),
+            execution_class: "gpu".to_string(),
+            backend: "cuda".to_string(),
+            gpu_layers: 999,
+            slots: 1,
+            context_limit_tokens: 4096,
+            kv_format: "q8_0".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn models_import_list_and_status_roundtrip_and_audit() {
+        let env = registry_env().await;
+        let imported = import_test_model(&env, "test-model").await;
+        assert_eq!(imported["model_id"], "test-model");
+        assert_eq!(imported["aliases"], serde_json::json!([]));
+
+        let (status, body) = get_json(env.router.clone(), "/admin/v1/models").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["models"].as_array().unwrap().len(), 1);
+        assert_eq!(body["models"][0]["model_id"], "test-model");
+
+        let (status, body) =
+            get_json(env.router.clone(), "/admin/v1/models/test-model/status").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["format"], "gguf");
+        assert!(body["cached_summary"].is_null());
+        assert!(body["applied_admission"].is_null());
+
+        // The committed directory exists under the models root, so a delete
+        // can later remove real bytes, not just a row.
+        assert!(env.models_root.join("test-model").is_dir());
+        assert!(env
+            .registry
+            .lock()
+            .unwrap()
+            .get("test-model")
+            .expect("registry read")
+            .is_some());
+        assert!(audit_operations(&env.audit)
+            .contains(&("admin.models.import".to_string(), "ok".to_string())));
+        env.cleanup();
+    }
+
+    #[tokio::test]
+    async fn models_status_404_for_unregistered_model() {
+        let env = registry_env().await;
+        let (status, body) = get_json(env.router.clone(), "/admin/v1/models/missing/status").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], "OKK-MDL-REG-NOT-FOUND");
+        env.cleanup();
+    }
+
+    #[tokio::test]
+    async fn alias_switch_resolves_and_is_audited() {
+        let env = registry_env().await;
+        import_test_model(&env, "test-model").await;
+        import_test_model(&env, "test-model-b").await;
+
+        let (status, _) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/aliases/latest",
+            serde_json::json!({ "model_id": "test-model" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) =
+            get_json(env.router.clone(), "/admin/v1/models/test-model/status").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["aliases"], serde_json::json!(["latest"]));
+
+        // Switching to another model moves the alias; the old model is left
+        // without it (atomic switch, design §5.2).
+        let (status, _) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/aliases/latest",
+            serde_json::json!({ "model_id": "test-model-b" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = get_json(env.router.clone(), "/admin/v1/models/test-model/status").await;
+        assert_eq!(body["aliases"], serde_json::json!([]));
+
+        // An unknown model ID is refused with the registry not-found code.
+        let (status, body) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/aliases/latest",
+            serde_json::json!({ "model_id": "no-such-model" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], "OKK-MDL-REG-NOT-FOUND");
+        assert!(audit_operations(&env.audit)
+            .contains(&("admin.aliases.switch".to_string(), "ok".to_string())));
+        env.cleanup();
+    }
+
+    #[tokio::test]
+    async fn delete_requires_confirm_then_removes_row_and_directory() {
+        let env = registry_env().await;
+        import_test_model(&env, "test-model").await;
+
+        let (status, body) = json_request(
+            axum::http::Method::DELETE,
+            env.router.clone(),
+            "/admin/v1/models/test-model",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "OKK-ADM-0001");
+
+        let (status, body) = json_request(
+            axum::http::Method::DELETE,
+            env.router.clone(),
+            "/admin/v1/models/test-model",
+            serde_json::json!({ "confirm": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "removed");
+        let (status, _) = get_json(env.router.clone(), "/admin/v1/models/test-model/status").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(!env.models_root.join("test-model").exists());
+        assert!(audit_operations(&env.audit)
+            .contains(&("admin.models.delete".to_string(), "ok".to_string())));
+        env.cleanup();
+    }
+
+    #[tokio::test]
+    async fn delete_refused_while_applied_admission_references_model() {
+        let env = registry_env().await;
+        import_test_model(&env, "test-model").await;
+        env.plans
+            .lock()
+            .unwrap()
+            .record_applied(&applied_admission_for("test-model"))
+            .expect("record applied admission");
+
+        let (status, body) = json_request(
+            axum::http::Method::DELETE,
+            env.router.clone(),
+            "/admin/v1/models/test-model",
+            serde_json::json!({ "confirm": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "OKK-MDL-REG-IN-USE");
+        assert!(env.models_root.join("test-model").is_dir());
+        assert!(audit_operations(&env.audit)
+            .contains(&("admin.models.delete".to_string(), "rejected".to_string())));
+        env.cleanup();
+    }
+
+    #[tokio::test]
+    async fn load_and_unload_refuse_without_applied_admission() {
+        let env = registry_env().await;
+        import_test_model(&env, "test-model").await;
+
+        let (status, body) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/models/test-model/load",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "OKK-ADM-0007");
+
+        let (status, body) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/models/test-model/unload",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "OKK-ADM-0007");
+        env.cleanup();
+    }
+
+    #[tokio::test]
+    async fn load_fails_closed_502_when_the_engine_cannot_serve() {
+        let env = registry_env().await;
+        import_test_model(&env, "test-model").await;
+        env.plans
+            .lock()
+            .unwrap()
+            .record_applied(&applied_admission_for("test-model"))
+            .expect("record applied admission");
+
+        let (status, body) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/models/test-model/load",
+            serde_json::json!({}),
+        )
+        .await;
+        // The engine binary never exists, so the lifecycle call fails; the
+        // surface must map it to the registry's 502, never to success.
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["code"], "OKK-ENG-MODEL-CALL-FAILED");
+        assert!(audit_operations(&env.audit)
+            .contains(&("admin.models.load".to_string(), "rejected".to_string())));
+        env.cleanup();
+    }
+
+    #[tokio::test]
+    async fn precheck_routes_win_over_registry_captures_at_the_shared_prefix() {
+        let env = registry_env().await;
+        let models = Arc::new(Mutex::new(
+            ModelStore::open(&PathBuf::from(":memory:")).expect("in-memory model store"),
+        ));
+        // The production app nests the PRECHECK router and the registry
+        // router at the same prefix; the static PRECHECK paths must still
+        // win over the `/{model_id}` capture.
+        let router = Router::new()
+            .nest(
+                "/admin/v1/models",
+                model_router(ModelSurfaceState {
+                    models,
+                    audit: env.audit.clone(),
+                }),
+            )
+            .nest(
+                "/admin/v1/models",
+                models_admin_router(env.admin_state.clone()),
+            );
+
+        let (status, body) = get_json(router.clone(), "/admin/v1/models").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["models"].is_array());
+
+        let (status, body) = json_request(
+            axum::http::Method::POST,
+            router,
+            "/admin/v1/models/precheck",
+            precheck_body(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["passed"], true);
+        env.cleanup();
     }
 
     #[tokio::test]

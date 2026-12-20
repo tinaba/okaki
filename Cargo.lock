@@ -696,6 +696,7 @@ name = "okakictl"
 version = "0.0.0"
 dependencies = [
  "okaki-admission-planner",
+ "okaki-config",
 ]
 
 [[package]]
@@ -709,6 +710,7 @@ dependencies = [
  "okaki-config",
  "okaki-precheck",
  "okaki-proto",
+ "okaki-registration",
  "okaki-staging",
  "okaki-supervisor",
  "rusqlite",
@@ -716,6 +718,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tonic",
  "tower",
  "uuid",
 ]
