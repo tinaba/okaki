@@ -118,4 +118,59 @@ QueueDequeueResult SchedulerQueue::dequeue_next(std::uint64_t now_ms) {
     return result;
 }
 
+QueuePeekResult SchedulerQueue::peek_next(std::uint64_t now_ms) const {
+    QueuePeekResult result;
+    if (config_.capacity < kMinCapacity || config_.capacity > kMaxCapacity ||
+        config_.wait_timeout_ms < kMinWaitTimeoutMs ||
+        config_.wait_timeout_ms > kMaxWaitTimeoutMs || config_.aging_step_ms < kMinAgingStepMs ||
+        config_.aging_step_ms > kMaxAgingStepMs) {
+        result.status = QueueStatus::InvalidConfig;
+        return result;
+    }
+    // Expiry report mirrors the dequeue_next sweep condition exactly; the
+    // queue itself is not modified (removal goes through cancel()).
+    const auto is_expired = [this, now_ms](const Entry& e) {
+        const std::uint64_t waited = now_ms >= e.enqueued_ms ? now_ms - e.enqueued_ms : 0;
+        return waited >= config_.wait_timeout_ms;
+    };
+    std::vector<std::uint64_t> expired;
+    for (const auto& e : entries_) {
+        if (is_expired(e)) {
+            expired.push_back(e.request.request_id);
+        }
+    }
+    if (!expired.empty()) {
+        std::sort(expired.begin(), expired.end());
+        result.expired = std::move(expired);
+        result.timeout_error_code = kTimeoutCode;
+    }
+    // Selection mirrors dequeue_next (expired waiters are swept out first,
+    // so they never win a slot): lowest effective class, FIFO by arrival
+    // within equal effective class.
+    auto best = entries_.end();
+    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        if (is_expired(*it)) {
+            continue;
+        }
+        if (best == entries_.end()) {
+            best = it;
+            continue;
+        }
+        const std::uint8_t best_class = effective_class(*best, now_ms);
+        const std::uint8_t it_class = effective_class(*it, now_ms);
+        if (it_class < best_class || (it_class == best_class && it->arrival_seq < best->arrival_seq)) {
+            best = it;
+        }
+    }
+    if (best == entries_.end()) {
+        result.has_next = false;
+        result.status = QueueStatus::Ok;
+        return result;
+    }
+    result.request = best->request;
+    result.has_next = true;
+    result.status = QueueStatus::Ok;
+    return result;
+}
+
 }  // namespace okaki::core
