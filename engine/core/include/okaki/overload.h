@@ -19,7 +19,7 @@
 namespace okaki::core {
 
 /// Result status of an overload evaluation.
-enum class OverloadStatus {
+enum class OverloadStatus : std::uint8_t {
     Ok,            ///< Evaluation completed.
     InvalidConfig, ///< Fail closed: estimator configured with an empty or inverted range.
 };
