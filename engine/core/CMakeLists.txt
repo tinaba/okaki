@@ -16,6 +16,7 @@ add_library(okaki_core STATIC
   src/scheduler_queue.cpp
   src/batch_loop.cpp
   src/overload.cpp
+  src/cancellation.cpp
   src/sampling.cpp
   src/json_constraint.cpp
   src/weight_loader.cpp
@@ -121,6 +122,12 @@ add_test(NAME kv_block_manager_test COMMAND kv_block_manager_test)
 add_executable(scheduler_queue_test tests/scheduler_queue_test.cpp)
 target_link_libraries(scheduler_queue_test PRIVATE okaki_core okaki_test_support)
 add_test(NAME scheduler_queue_test COMMAND scheduler_queue_test)
+
+# Cancellation (PR-049, RT-SRV-009/RT-API-007): stream-close removal and
+# bounded KV reclaim.
+add_executable(cancellation_test tests/cancellation_test.cpp)
+target_link_libraries(cancellation_test PRIVATE okaki_core okaki_test_support)
+add_test(NAME cancellation_test COMMAND cancellation_test)
 
 # Overload estimation and 429/Retry-After mapping (PR-050, RT-SRV-008/012).
 add_executable(overload_test tests/overload_test.cpp)
