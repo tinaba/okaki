@@ -100,6 +100,21 @@ pub enum CrashKind {
     Crash,
 }
 
+impl CrashKind {
+    /// Stable registry code (`schema/errors.yaml`) for this crash kind, so
+    /// the status surface reports the same code the audit log records
+    /// (RT-ADMGT-004).
+    pub fn code(self) -> &'static str {
+        match self {
+            CrashKind::StartFailed | CrashKind::HandshakeRejected => {
+                okaki_errors::codes::OKK_ENG_START_FAILED
+            }
+            CrashKind::Hang => okaki_errors::codes::OKK_ENG_HANG,
+            CrashKind::Crash => okaki_errors::codes::OKK_ENG_CRASH,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LastCrash {
     pub kind: CrashKind,
@@ -152,6 +167,10 @@ pub struct EngineStatus {
     pub quarantine_reason: Option<String>,
     pub last_error_code: Option<&'static str>,
     pub snapshot: Option<CachedSnapshot>,
+    /// Registry ID of the model currently held in VRAM, if any. Set on a
+    /// successful `LoadModel` and cleared on unload or when the engine dies
+    /// (design §5.2 PB-07 VRAM holder).
+    pub loaded_model: Option<String>,
 }
 
 impl EngineStatus {
@@ -163,6 +182,21 @@ impl EngineStatus {
                 s.health_state == pb::EngineState::Ready as i32
                     && now_unix_ms.saturating_sub(s.fetched_unix_ms) <= max_age_ms
             })
+    }
+
+    /// Age of the cached snapshot in milliseconds, or `None` when no
+    /// snapshot has been fetched yet.
+    pub fn snapshot_age_ms(&self, now_unix_ms: u64) -> Option<u64> {
+        self.snapshot
+            .as_ref()
+            .map(|s| now_unix_ms.saturating_sub(s.fetched_unix_ms))
+    }
+
+    /// Whether the cached snapshot is no older than `max_age_ms`; `false`
+    /// when no snapshot exists.
+    pub fn snapshot_fresh(&self, now_unix_ms: u64, max_age_ms: u64) -> bool {
+        self.snapshot_age_ms(now_unix_ms)
+            .is_some_and(|age| age <= max_age_ms)
     }
 }
 
@@ -373,12 +407,7 @@ impl Supervisor {
                     exit_code,
                     message,
                 } => {
-                    let code = match kind {
-                        CrashKind::StartFailed => codes::OKK_ENG_START_FAILED,
-                        CrashKind::HandshakeRejected => codes::OKK_ENG_START_FAILED,
-                        CrashKind::Hang => codes::OKK_ENG_HANG,
-                        CrashKind::Crash => codes::OKK_ENG_CRASH,
-                    };
+                    let code = kind.code();
                     // Audited before any status write: `AuditSink` guarantees
                     // the event is recorded before the state that makes it
                     // observable, so an observer of the crash/quarantine state
@@ -395,6 +424,10 @@ impl Supervisor {
                         s.phase = SupervisorPhase::Idle;
                         s.pid = None;
                         s.port = None;
+                        // The engine process is gone, so whatever it held in
+                        // VRAM is gone with it; a stale holder must never be
+                        // reported (fail closed).
+                        s.loaded_model = None;
                     })
                     .await;
                     if quarantined {
@@ -685,6 +718,7 @@ impl Supervisor {
                             return BootOutcome::Stopped;
                         }
                         Some(CommandMsg::LoadModel { request, reply }) => {
+                            let registry_id = request.model_registry_id.clone();
                             let call = tokio::time::timeout(
                                 self.inner.config.model_call_timeout,
                                 lifecycle.load(request),
@@ -697,6 +731,13 @@ impl Supervisor {
                                     "engine did not answer the load call in time",
                                 )),
                             };
+                            // Only a successful load makes this model the
+                            // VRAM holder; a failed load leaves the prior
+                            // holder untouched.
+                            if outcome.is_ok() {
+                                self.set(|s| s.loaded_model = Some(registry_id))
+                                    .await;
+                            }
                             let _ = reply.send(outcome);
                         }
                         Some(CommandMsg::UnloadModel { plan_id, reply }) => {
@@ -712,6 +753,9 @@ impl Supervisor {
                                     "engine did not answer the unload call in time",
                                 )),
                             };
+                            if outcome.is_ok() {
+                                self.set(|s| s.loaded_model = None).await;
+                            }
                             let _ = reply.send(outcome);
                         }
                         // Reset while running is a no-op.
@@ -842,4 +886,45 @@ fn instance_token() -> String {
     )
         .hash(&mut hasher);
     format!("{:016x}", hasher.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_kind_reports_the_registry_code() {
+        assert_eq!(
+            CrashKind::StartFailed.code(),
+            okaki_errors::codes::OKK_ENG_START_FAILED
+        );
+        assert_eq!(
+            CrashKind::HandshakeRejected.code(),
+            okaki_errors::codes::OKK_ENG_START_FAILED
+        );
+        assert_eq!(CrashKind::Hang.code(), okaki_errors::codes::OKK_ENG_HANG);
+        assert_eq!(CrashKind::Crash.code(), okaki_errors::codes::OKK_ENG_CRASH);
+    }
+
+    #[test]
+    fn snapshot_freshness_is_age_against_the_fetch_stamp() {
+        let mut status = EngineStatus::default();
+        assert_eq!(status.snapshot_age_ms(10_000), None);
+        assert!(!status.snapshot_fresh(10_000, 2_000));
+
+        status.snapshot = Some(CachedSnapshot {
+            health_state: 0,
+            compat_decision: String::new(),
+            active_routes: Vec::new(),
+            snapshot_unix_ms: 0,
+            last_heartbeat_unix_ms: 0,
+            fetched_unix_ms: 9_000,
+        });
+        assert_eq!(status.snapshot_age_ms(10_000), Some(1_000));
+        assert!(status.snapshot_fresh(10_000, 2_000));
+        assert!(!status.snapshot_fresh(11_001, 2_000));
+        // Clock skew: a fetch stamp ahead of `now` saturates to zero age
+        // rather than underflowing.
+        assert_eq!(status.snapshot_age_ms(8_000), Some(0));
+    }
 }

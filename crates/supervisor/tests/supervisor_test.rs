@@ -220,6 +220,56 @@ async fn load_and_unload_reach_the_running_engine() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn successful_load_and_unload_track_the_vram_holder() {
+    let mut cfg = fast_config("load-ok-holder");
+    cfg.extra_env = vec![("OKAKI_FAKE_MODE".into(), "load-ok".into())];
+    let sup = Supervisor::start(cfg, Arc::new(RecordingSink::default())).await;
+    wait_for(Duration::from_secs(15), || {
+        sup.status_snapshot()
+            .filter(|s| s.is_ready(now_unix_ms(), 2000))
+    })
+    .await
+    .expect("engine should reach READY");
+    assert_eq!(sup.status_snapshot().unwrap().loaded_model, None);
+
+    let locator = ModelLocator {
+        registry_id: "org/model@rev".to_string(),
+        file_path: std::path::PathBuf::from("/nonexistent/model.gguf"),
+        digest_sha256: "a".repeat(64),
+    };
+    let revision = sup
+        .load_model("plan-1", "digest-1", &locator)
+        .await
+        .expect("load-ok fake engine accepts the load");
+    assert_eq!(revision, "org/model@rev");
+    // Poll: the status write follows the reply only if the supervisor
+    // wrote before replying; wait_for makes the assertion race-free either way.
+    let held = wait_for(Duration::from_secs(5), || {
+        sup.status_snapshot()
+            .filter(|s| s.loaded_model.as_deref() == Some("org/model@rev"))
+            .map(|_| ())
+    })
+    .await;
+    assert!(
+        held.is_some(),
+        "successful load must record the VRAM holder"
+    );
+
+    sup.unload_model("plan-1").await.expect("unload succeeds");
+    let cleared = wait_for(Duration::from_secs(5), || {
+        sup.status_snapshot()
+            .filter(|s| s.loaded_model.is_none())
+            .map(|_| ())
+    })
+    .await;
+    assert!(
+        cleared.is_some(),
+        "successful unload must clear the VRAM holder"
+    );
+    sup.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn load_and_unload_fail_closed_while_quarantined() {
     let mut cfg = fast_config("quarantined-model-calls");
     cfg.binary_path = tmp("quarantined-model-calls").join("no-such-engine");
