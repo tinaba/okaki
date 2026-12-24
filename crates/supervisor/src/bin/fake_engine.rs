@@ -1,7 +1,7 @@
 //! Test double for `okaki-engine` implementing the supervisor contract
 //! (bootstrap stdin lines, bound-port stdout line, gRPC surface, instance
 //! token check, SHUTDOWN). Behavior is selected with `OKAKI_FAKE_MODE`:
-//!   healthy (default) | compat | hang | crash_after:<ms>
+//!   healthy (default) | compat | hang | crash_after:<ms> | load-ok
 //!
 //! Readiness contract: `OKAKI_BOUND_PORT=` is printed only once the gRPC
 //! server is accepting connections, and `crash_after:<ms>` counts from the
@@ -110,8 +110,14 @@ impl Lifecycle for Fake {
 
     async fn load(
         &self,
-        _req: Request<pb::LoadRequest>,
+        req: Request<pb::LoadRequest>,
     ) -> Result<Response<pb::LoadResponse>, Status> {
+        if mode() == "load-ok" {
+            let inner = req.into_inner();
+            return Ok(Response::new(pb::LoadResponse {
+                model_revision: inner.model_registry_id,
+            }));
+        }
         Err(Status::unimplemented("fake engine does not load models"))
     }
 
@@ -119,6 +125,9 @@ impl Lifecycle for Fake {
         &self,
         _req: Request<pb::UnloadRequest>,
     ) -> Result<Response<pb::UnloadResponse>, Status> {
+        if mode() == "load-ok" {
+            return Ok(Response::new(pb::UnloadResponse {}));
+        }
         Err(Status::unimplemented("fake engine does not load models"))
     }
 }

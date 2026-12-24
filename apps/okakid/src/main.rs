@@ -476,6 +476,8 @@ fn engine_state_from_supervisor(st: &EngineStatus) -> &'static str {
 #[derive(Serialize)]
 struct CrashView {
     kind: String,
+    /// Stable registry code for this crash kind (RT-ADMGT-004).
+    code: &'static str,
     exit_code: Option<i32>,
     unix_ms: u64,
 }
@@ -483,13 +485,24 @@ struct CrashView {
 #[derive(Serialize)]
 struct EngineView {
     phase: String,
+    /// Engine process ID, or `null` when no engine is running.
     pid: Option<u32>,
     port: Option<u16>,
     restart_count: u32,
     ready: bool,
+    /// Registry ID of the model currently held in VRAM, or `null` when
+    /// no model is loaded (design §5.2 PB-07).
+    vram_holder: Option<String>,
     last_crash: Option<CrashView>,
+    /// Whether the engine is in the quarantine state.
+    quarantined: bool,
     quarantine_reason: Option<String>,
     last_error_code: Option<&'static str>,
+    /// Age of the cached snapshot in milliseconds, or `null` before the
+    /// first fetch.
+    snapshot_age_ms: Option<u64>,
+    /// Whether the cached snapshot is within `READY_SNAPSHOT_MAX_AGE_MS`.
+    snapshot_fresh: bool,
 }
 
 #[derive(Serialize)]
@@ -517,20 +530,26 @@ struct ConfirmRequest {
 
 async fn admin_status(State(state): State<AppState>) -> Json<AdminStatusResponse> {
     let st = state.supervisor.status().await;
-    let ready = st.is_ready(now_unix_ms(), READY_SNAPSHOT_MAX_AGE_MS);
+    let now = now_unix_ms();
+    let ready = st.is_ready(now, READY_SNAPSHOT_MAX_AGE_MS);
     let engine = EngineView {
         phase: format!("{:?}", st.phase).to_ascii_lowercase(),
         pid: st.pid,
         port: st.port,
         restart_count: st.restart_count,
         ready,
+        vram_holder: st.loaded_model.clone(),
         last_crash: st.last_crash.map(|c| CrashView {
             kind: format!("{:?}", c.kind).to_ascii_lowercase(),
+            code: c.kind.code(),
             exit_code: c.exit_code,
             unix_ms: c.unix_ms,
         }),
+        quarantined: st.phase == SupervisorPhase::Quarantined,
         quarantine_reason: st.quarantine_reason.clone(),
         last_error_code: st.last_error_code,
+        snapshot_age_ms: st.snapshot_age_ms(now),
+        snapshot_fresh: st.snapshot_fresh(now, READY_SNAPSHOT_MAX_AGE_MS),
     };
     Json(AdminStatusResponse {
         version: env!("CARGO_PKG_VERSION"),
@@ -2631,7 +2650,38 @@ async fn shutdown_signal() {
 mod tests {
     use super::*;
     use okaki_proto::engine::v1::EngineState;
-    use okaki_supervisor::{CachedSnapshot, SupervisorPhase};
+    use okaki_supervisor::{CachedSnapshot, CrashKind, SupervisorPhase};
+
+    #[test]
+    fn engine_view_exposes_pb07_status_fields() {
+        // Design §5.2 PB-07: VRAM holder, last-crash code, explicit
+        // quarantine flag, and snapshot freshness are first-class fields.
+        let json = serde_json::to_value(EngineView {
+            phase: "idle".to_string(),
+            pid: None,
+            port: None,
+            restart_count: 2,
+            ready: false,
+            vram_holder: Some("org/model@rev".to_string()),
+            last_crash: Some(CrashView {
+                kind: "hang".to_string(),
+                code: CrashKind::Hang.code(),
+                exit_code: Some(3),
+                unix_ms: 42,
+            }),
+            quarantined: true,
+            quarantine_reason: Some("restart budget exhausted".to_string()),
+            last_error_code: Some(CrashKind::Hang.code()),
+            snapshot_age_ms: Some(1_500),
+            snapshot_fresh: false,
+        })
+        .expect("serialize");
+        assert_eq!(json["vram_holder"], "org/model@rev");
+        assert_eq!(json["last_crash"]["code"], "OKK-ENG-HANG");
+        assert_eq!(json["quarantined"], true);
+        assert_eq!(json["snapshot_age_ms"], 1_500);
+        assert_eq!(json["snapshot_fresh"], false);
+    }
 
     #[test]
     fn health_response_exposes_snapshot_timestamp() {
@@ -2668,6 +2718,7 @@ mod tests {
                 last_heartbeat_unix_ms: 0,
                 fetched_unix_ms: 0,
             }),
+            loaded_model: None,
         }
     }
 
