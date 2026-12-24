@@ -9,7 +9,9 @@
 //! internal request and back; they hold no generation logic.
 
 pub mod chat;
+pub mod chat_adapter;
 pub mod conformance;
+pub mod internal;
 
 use serde_json::Value;
 
