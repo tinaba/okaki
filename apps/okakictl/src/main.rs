@@ -37,6 +37,7 @@ const USAGE: &str = "usage: okakictl [--addr <HOST:PORT>] <command> ...\n\
      \x20 config show [--preset <NAME>]\n\
      \x20                           print the expanded effective configuration\n\
      \x20 config preset <NAME>      expand a built-in preset to explicit TOML\n\
+     \x20 codes                      print the stable error-code index (registry)\n\
      \x20 admission advisories <PLAN_JSON_FILE>\n\
      \x20                           render a dry-run plan's advisories as canonical JSON\n\
      \x20 models list               list registered models and their aliases\n\
@@ -98,6 +99,15 @@ fn run() -> Result<(), String> {
             print!("{expanded}");
             Ok(())
         }
+        ("codes", "") => {
+            reject_extra(&mut commands, &group)?;
+            // The registry generated from schema/errors.yaml is the single
+            // source of truth (RT-ADMGT-004): every management-surface error
+            // answers with one of these stable codes, so the index is rendered
+            // from it rather than restated by hand.
+            print!("{}", render_codes());
+            Ok(())
+        }
         ("status", "") | ("version", "") => {
             reject_extra(&mut commands, &group)?;
             let path = if group == "status" {
@@ -109,6 +119,20 @@ fn run() -> Result<(), String> {
         }
         _ => Err(format!("unknown command: {group} {command}\n{USAGE}")),
     }
+}
+
+fn render_codes() -> String {
+    let mut out = format!(
+        "{:<28} {:<12} {:<4} {}\n",
+        "CODE", "COMPONENT", "HTTP", "EXPLANATION"
+    );
+    for spec in okaki_errors::codes::REGISTRY {
+        out.push_str(&format!(
+            "{:<28} {:<12} {:<4} {}\n",
+            spec.code, spec.component, spec.http, spec.explanation
+        ));
+    }
+    out
 }
 
 fn command_ok(commands: &mut impl Iterator<Item = String>) -> Result<String, String> {
@@ -475,6 +499,31 @@ mod tests {
         assert_eq!(parsed["manifest"]["model_id"], "m1");
         assert_eq!(parsed["staged_dir"], r"C:\models\staged\m1");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn codes_index_renders_every_registry_entry_once() {
+        let rendered = render_codes();
+        for spec in okaki_errors::codes::REGISTRY {
+            assert!(
+                rendered.contains(spec.code),
+                "registry code {code} missing from index",
+                code = spec.code
+            );
+            assert_eq!(
+                rendered.matches(spec.code).count(),
+                1,
+                "registry code {code} rendered more than once",
+                code = spec.code
+            );
+        }
+        // The management-surface codes the sweep verified stay in the index.
+        for code in [
+            okaki_errors::codes::OKK_ADM_0001,
+            okaki_errors::codes::OKK_MDL_GATE_ACCEPTANCE_REQUIRED,
+        ] {
+            assert!(rendered.contains(code), "expected {code} in code index");
+        }
     }
 
     #[test]
