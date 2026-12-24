@@ -12,6 +12,7 @@ pub mod anthropic;
 pub mod chat;
 pub mod chat_adapter;
 pub mod conformance;
+pub mod correlation;
 pub mod internal;
 pub mod responses;
 pub mod sse;
