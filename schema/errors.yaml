@@ -569,6 +569,15 @@ errors:
     http: 500
     runbook: docs/runbooks/kv-cache-ownership.md
     requirement: "RT-SRV-002/009, NFR-R-005 (design §7.1, §10.3)"
+  - code: OKK-API-UNSUPPORTED-FIELD
+    severity: error
+    component: API
+    explanation: "An inference request carried a field the compatibility profile does not support (or an unknown field), and the field can change generation semantics, so the request was rejected before generation."
+    remediation: "Remove the unsupported field or use only the fields listed as supported in the profile documentation under docs/api/; ignored fields are accepted but have no effect."
+    kb: OKK-KB-0053
+    http: 400
+    runbook: docs/runbooks/api-unsupported-field.md
+    requirement: "RT-API-005, RT-API-004 (design §5.1)"
   - code: OKK-MDL-SUMMARY-INVALID
     severity: error
     component: MDL
