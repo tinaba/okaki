@@ -11,9 +11,10 @@
 //!   management API (`GET /admin/v1/status`, `GET /admin/v1/version`),
 //!   rendered verbatim (PM-03); one keep-alive connection is reused per
 //!   invocation (NFR-P-001/005).
-//! - `config show` (PR-063, RT-ADMGT-001): prints the expanded effective
-//!   configuration with source markers (defaults/file), per design §13.
-//!   Preset and env sourcing land with the preset system (design §13, PM-02).
+//! - `config show` (PR-063, RT-ADMGT-001; PR-067, design §12): prints the
+//!   expanded effective configuration with per-value source markers
+//!   (default/preset/file/env) and the expanded-values snapshot digest.
+//!   `config preset <NAME>` expands a built-in preset to explicit TOML.
 //! - `models list|import|status|delete|alias|load|unload` (PR-064b,
 //!   RT-ADMGT-002): thin clients of the model-registry management surface
 //!   (`/admin/v1/models`, `/admin/v1/aliases`). `models load <MODEL_ID>`
@@ -33,7 +34,9 @@ const USAGE: &str = "usage: okakictl [--addr <HOST:PORT>] <command> ...\n\
      commands:\n\
      \x20 status                    fetch the control-plane status document\n\
      \x20 version                   fetch the control-plane version document\n\
-     \x20 config show               print the expanded effective configuration\n\
+     \x20 config show [--preset <NAME>]\n\
+     \x20                           print the expanded effective configuration\n\
+     \x20 config preset <NAME>      expand a built-in preset to explicit TOML\n\
      \x20 admission advisories <PLAN_JSON_FILE>\n\
      \x20                           render a dry-run plan's advisories as canonical JSON\n\
      \x20 models list               list registered models and their aliases\n\
@@ -87,9 +90,13 @@ fn run() -> Result<(), String> {
             let path = command_ok(&mut commands)?;
             admission_advisories(&path)
         }
-        ("config", "show") => {
-            reject_extra(&mut commands, "config show")?;
-            config_show()
+        ("config", "show") => config_show(&mut commands),
+        ("config", "preset") => {
+            let name = command_ok(&mut commands)?;
+            let expanded = okaki_config::presets::expand_preset(&name)
+                .map_err(|err| format!("config preset {name}: {err}"))?;
+            print!("{expanded}");
+            Ok(())
         }
         ("status", "") | ("version", "") => {
             reject_extra(&mut commands, &group)?;
@@ -307,56 +314,103 @@ fn import_body(manifest_path: &str, staged_dir: &str) -> Result<String, String> 
 }
 
 /// Prints the expanded effective configuration with source markers
-/// (design §13). Preset and env markers are reserved for the preset system;
-/// today every value is sourced from the config file or the built-in
-/// defaults. Reading never creates the config file (that is the daemon's
-/// `ensure_default_config` job), so a missing file renders pure defaults.
-fn config_show() -> Result<(), String> {
+/// Prints the expanded effective configuration with a per-value source
+/// marker (design §12). Resolution order: built-in defaults, then the
+/// `--preset` (or `OKAKI_CONFIG_PRESET`) preset, then the config file,
+/// then `OKAKI_*` env overrides. Reading never creates the config file
+/// (that is the daemon's `ensure_default_config` job), so a missing file
+/// renders pure defaults. The closing digest covers expanded values only.
+fn config_show(commands: &mut impl Iterator<Item = String>) -> Result<(), String> {
+    let mut preset: Option<String> = std::env::var("OKAKI_CONFIG_PRESET").ok();
+    while let Some(arg) = commands.next() {
+        if arg == "--preset" {
+            preset = Some(
+                commands
+                    .next()
+                    .ok_or_else(|| "--preset requires a NAME value".to_string())?,
+            );
+        } else {
+            return Err(format!(
+                "unexpected extra argument {arg:?} after config show"
+            ));
+        }
+    }
     let path = okaki_config::default_config_path();
-    let (config, source) = if path.exists() {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
-        let config = okaki_config::parse(&text)
-            .map_err(|err| format!("cannot parse {}: {err}", path.display()))?;
-        (config, "file")
+    let file_text = if path.exists() {
+        Some(
+            std::fs::read_to_string(&path)
+                .map_err(|err| format!("cannot read {}: {err}", path.display()))?,
+        )
     } else {
-        (okaki_config::RootConfig::default(), "default")
+        None
     };
-    let engine = &config.engine;
-    println!("config path: {} ({source})", path.display());
+    let resolved =
+        okaki_config::presets::resolve_with(preset.as_deref(), file_text.as_deref(), |key| {
+            std::env::var(key).ok()
+        })
+        .map_err(|err| format!("config show: {err}"))?;
+    let preset_name = resolved.preset.as_ref().map(|(name, _)| name.as_str());
+    let marker = |key: &'static str| resolved.source(key).display(preset_name);
+    let config = &resolved.config;
     println!(
-        "service.bind = {:?}  # source: {source}",
-        config.service.bind
+        "config path: {} ({})",
+        path.display(),
+        if file_text.is_some() {
+            "file"
+        } else {
+            "missing"
+        }
     );
-    print_option("engine.binary_path", engine.binary_path.as_deref(), source);
-    print_option("engine.matrix_path", engine.matrix_path.as_deref(), source);
+    println!(
+        "service.bind = {:?}  # source: {}",
+        config.service.bind,
+        marker("service.bind")
+    );
+    print_option(
+        "engine.binary_path",
+        config.engine.binary_path.as_deref(),
+        &marker("engine.binary_path"),
+    );
+    print_option(
+        "engine.matrix_path",
+        config.engine.matrix_path.as_deref(),
+        &marker("engine.matrix_path"),
+    );
     print_option_u64(
         "engine.restart_window_secs",
-        engine.restart_window_secs,
-        source,
+        config.engine.restart_window_secs,
+        &marker("engine.restart_window_secs"),
     );
-    print_option_u32("engine.restart_budget", engine.restart_budget, source);
+    print_option_u32(
+        "engine.restart_budget",
+        config.engine.restart_budget,
+        &marker("engine.restart_budget"),
+    );
+    println!(
+        "config digest: {}  # expanded values only; preset name excluded",
+        resolved.snapshot_digest()
+    );
     Ok(())
 }
 
 fn print_option(name: &str, value: Option<&str>, source: &str) {
     match value {
         Some(value) => println!("{name} = {value:?}  # source: {source}"),
-        None => println!("{name} = (unset)  # source: default"),
+        None => println!("{name} = (unset)  # source: {source}"),
     }
 }
 
 fn print_option_u64(name: &str, value: Option<u64>, source: &str) {
     match value {
         Some(value) => println!("{name} = {value}  # source: {source}"),
-        None => println!("{name} = (unset)  # source: default"),
+        None => println!("{name} = (unset)  # source: {source}"),
     }
 }
 
 fn print_option_u32(name: &str, value: Option<u32>, source: &str) {
     match value {
         Some(value) => println!("{name} = {value}  # source: {source}"),
-        None => println!("{name} = (unset)  # source: default"),
+        None => println!("{name} = (unset)  # source: {source}"),
     }
 }
 

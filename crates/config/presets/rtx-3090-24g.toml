@@ -1,0 +1,12 @@
+# Preset: RTX 3090 24 GB (design §12; versioned data file, review PM-02).
+# Sugar only: `okakictl config preset rtx-3090-24g` expands this file into
+# explicit TOML values. The preset name and revision never enter the
+# admission snapshot digest — only the expanded values do.
+
+[preset]
+name = "rtx-3090-24g"
+revision = 1
+
+[engine]
+restart_window_secs = 60
+restart_budget = 3

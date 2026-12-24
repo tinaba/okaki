@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 credentials = { path = "../credentials", package = "okaki-credentials", version = "0.0.0" }
+okaki-plan-digest = { path = "../plan-digest", version = "0.0.0" }
+serde_json.workspace = true
 serde.workspace = true
 serde_yaml.workspace = true
 toml.workspace = true

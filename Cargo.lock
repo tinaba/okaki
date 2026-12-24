@@ -604,7 +604,9 @@ name = "okaki-config"
 version = "0.0.0"
 dependencies = [
  "okaki-credentials",
+ "okaki-plan-digest",
  "serde",
+ "serde_json",
  "serde_yaml",
  "toml",
 ]
