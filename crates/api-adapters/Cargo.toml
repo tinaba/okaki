@@ -1,0 +1,12 @@
+[package]
+name = "api-adapters"
+description = "Compatibility-profile field tables, adapters, and conformance harness (design §5.1, RT-API-*)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+errors = { path = "../errors", package = "errors", version = "0.0.0" }
+serde.workspace = true
+serde_json.workspace = true

@@ -60,6 +60,7 @@ pub const OKK_CRED_CONFIG_KEY: &str = "OKK-CRED-CONFIG-KEY";
 pub const OKK_CRED_MISSING: &str = "OKK-CRED-MISSING";
 pub const OKK_CRED_BEARER_REUSED: &str = "OKK-CRED-BEARER-REUSED";
 pub const OKK_SRV_KV_OWNERSHIP: &str = "OKK-SRV-KV-OWNERSHIP";
+pub const OKK_API_UNSUPPORTED_FIELD: &str = "OKK-API-UNSUPPORTED-FIELD";
 pub const OKK_MDL_SUMMARY_INVALID: &str = "OKK-MDL-SUMMARY-INVALID";
 
 /// All registered codes, in registry order (append-only; design §5.1).
@@ -119,6 +120,7 @@ pub const ALL_CODES: &[&str] = &[
     OKK_CRED_MISSING,
     OKK_CRED_BEARER_REUSED,
     OKK_SRV_KV_OWNERSHIP,
+    OKK_API_UNSUPPORTED_FIELD,
     OKK_MDL_SUMMARY_INVALID,
 ];
 
@@ -673,6 +675,16 @@ pub const REGISTRY: &[ErrorSpec] = &[
         kb: "OKK-KB-0049",
         http: 500,
         runbook: "docs/runbooks/kv-cache-ownership.md",
+    },
+    ErrorSpec {
+        code: "OKK-API-UNSUPPORTED-FIELD",
+        severity: "error",
+        component: "API",
+        explanation: "An inference request carried a field the compatibility profile does not support (or an unknown field), and the field can change generation semantics, so the request was rejected before generation.",
+        remediation: "Remove the unsupported field or use only the fields listed as supported in the profile documentation under docs/api/; ignored fields are accepted but have no effect.",
+        kb: "OKK-KB-0053",
+        http: 400,
+        runbook: "docs/runbooks/api-unsupported-field.md",
     },
     ErrorSpec {
         code: "OKK-MDL-SUMMARY-INVALID",
