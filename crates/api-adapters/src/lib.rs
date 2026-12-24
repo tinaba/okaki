@@ -8,6 +8,7 @@
 //! Adapters translate validated requests into the vendor-neutral
 //! internal request and back; they hold no generation logic.
 
+pub mod anthropic;
 pub mod chat;
 pub mod chat_adapter;
 pub mod conformance;
