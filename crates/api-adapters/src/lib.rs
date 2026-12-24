@@ -12,6 +12,7 @@ pub mod chat;
 pub mod chat_adapter;
 pub mod conformance;
 pub mod internal;
+pub mod sse;
 
 use serde_json::Value;
 
