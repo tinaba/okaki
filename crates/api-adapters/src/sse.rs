@@ -101,16 +101,16 @@ mod tests {
         );
         let frames: Vec<&str> = stream.split("\n\n").filter(|f| !f.is_empty()).collect();
         assert_eq!(frames.len(), 5);
-        assert!(frames[0].contains(r#""role": "assistant""#));
-        assert!(frames[1].contains(r#""content": "hel""#));
-        assert!(frames[3].contains(r#""finish_reason": "stop""#));
+        assert!(frames[0].contains(r#""role":"assistant""#));
+        assert!(frames[1].contains(r#""content":"hel""#));
+        assert!(frames[3].contains(r#""finish_reason":"stop""#));
         assert_eq!(frames[4], "data: [DONE]");
     }
 
     #[test]
     fn usage_chunk_only_when_requested_and_before_done() {
         let with = assemble("id1", 7, "m", &["x"], FinishReason::Length, true, 3, 4);
-        assert!(with.contains(r#""total_tokens": 7"#));
+        assert!(with.contains(r#""total_tokens":7"#));
         assert!(with.find(r#""total_tokens""#).unwrap() < with.find("[DONE]").unwrap());
         let without = assemble("id1", 7, "m", &["x"], FinishReason::Length, false, 3, 4);
         assert!(!without.contains("usage"));
