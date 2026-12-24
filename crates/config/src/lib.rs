@@ -3,6 +3,8 @@
 //! The control-plane shell loads a service config from the platform default
 //! location and rejects non-loopback binds before the daemon opens any listener.
 
+pub mod presets;
+
 use serde::Deserialize;
 use std::fs;
 use std::net::SocketAddr;

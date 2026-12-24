@@ -1,0 +1,11 @@
+# Preset: conservative restart posture (design §12; versioned data file,
+# review PM-02). Sugar only: expands into explicit TOML values; the preset
+# name and revision never enter the admission snapshot digest.
+
+[preset]
+name = "conservative"
+revision = 1
+
+[engine]
+restart_window_secs = 300
+restart_budget = 1

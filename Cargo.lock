@@ -595,7 +595,9 @@ name = "okaki-config"
 version = "0.0.0"
 dependencies = [
  "okaki-credentials",
+ "okaki-plan-digest",
  "serde",
+ "serde_json",
  "serde_yaml",
  "toml",
 ]
@@ -712,6 +714,7 @@ dependencies = [
  "okaki-config",
  "okaki-precheck",
  "okaki-proto",
+ "okaki-registration",
  "okaki-staging",
  "okaki-supervisor",
  "rusqlite",
@@ -719,6 +722,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tonic",
  "tower",
  "uuid",
 ]
