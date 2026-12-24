@@ -9,4 +9,5 @@ repository.workspace = true
 [dependencies]
 okaki-admission-planner = { path = "../../crates/admission-planner", version = "0.0.0" }
 okaki-config = { path = "../../crates/config", version = "0.0.0" }
+okaki-errors = { path = "../../crates/errors", package = "errors", version = "0.0.0" }
 serde_json = { workspace = true }

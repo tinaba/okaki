@@ -707,6 +707,7 @@ dependencies = [
 name = "okakictl"
 version = "0.0.0"
 dependencies = [
+ "errors",
  "okaki-admission-planner",
  "okaki-config",
  "serde_json",
