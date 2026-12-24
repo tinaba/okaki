@@ -42,10 +42,11 @@ const USAGE: &str = "usage: okakictl [--addr <HOST:PORT>] <command> ...\n\
      \x20 models status <MODEL_ID>  registry and load status of one model\n\
      \x20 models delete <MODEL_ID> --confirm\n\
      \x20                           delete a registry row and its staged files\n\
-     \x20 models alias <ALIAS> <MODEL_ID>\n\
+     \x20 models alias <ALIAS> <MODEL_ID> --confirm\n\
      \x20                           switch an alias to the given registry model ID\n\
      \x20 models load <MODEL_ID>    load a model through its applied admission\n\
-     \x20 models unload <MODEL_ID>  unload the loaded model";
+     \x20 models unload <MODEL_ID> --confirm\n\
+     \x20                           unload the loaded model";
 
 fn main() -> ExitCode {
     match run() {
@@ -215,8 +216,18 @@ fn models_command(addr: &str, commands: &mut impl Iterator<Item = String>) -> Re
             let alias_id = next_arg(commands, "models alias")?;
             let alias = path_segment(&alias_id)?;
             let model_id = next_arg(commands, "models alias")?;
+            // Alias switches redirect inference (RT-ADMGT-003): require the
+            // explicit flag here *and* the server-side `confirm` body.
+            let flag = commands
+                .next()
+                .ok_or("`models alias` requires the --confirm flag")?;
             reject_extra(commands, "models alias")?;
-            let body = serde_json::json!({ "model_id": model_id }).to_string();
+            if flag != "--confirm" {
+                return Err(format!(
+                    "expected --confirm after the model ID, got {flag:?}"
+                ));
+            }
+            let body = serde_json::json!({ "model_id": model_id, "confirm": true }).to_string();
             let path = format!("/admin/v1/aliases/{alias}");
             let response = client
                 .post(&path, body.as_bytes())
@@ -236,10 +247,21 @@ fn models_command(addr: &str, commands: &mut impl Iterator<Item = String>) -> Re
         "unload" => {
             let model_id = next_arg(commands, "models unload")?;
             let model_id = path_segment(&model_id)?;
+            // Evicting the loaded model is destructive (RT-ADMGT-003):
+            // require the explicit flag here *and* the server-side
+            // `confirm` body.
+            let flag = commands
+                .next()
+                .ok_or("`models unload` requires the --confirm flag")?;
             reject_extra(commands, "models unload")?;
+            if flag != "--confirm" {
+                return Err(format!(
+                    "expected --confirm after the model ID, got {flag:?}"
+                ));
+            }
             let path = format!("/admin/v1/models/{model_id}/unload");
             let response = client
-                .post(&path, b"")
+                .post(&path, br#"{"confirm":true}"#)
                 .map_err(|err| format!("POST {path} against {addr}: {err}"))?;
             render_response(response, &path)
         }

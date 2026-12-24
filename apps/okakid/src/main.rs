@@ -506,8 +506,11 @@ struct ApiError {
     message: String,
 }
 
+/// Confirmation body for destructive or security-sensitive calls
+/// (RT-ADMGT-003, design §5.2): a missing body or a `confirm` that is not
+/// `true` is a rejection, never a silent confirmation.
 #[derive(Deserialize)]
-struct ResetRequest {
+struct ConfirmRequest {
     #[serde(default)]
     confirm: bool,
 }
@@ -539,7 +542,7 @@ async fn admin_status(State(state): State<AppState>) -> Json<AdminStatusResponse
 
 async fn admin_engine_reset(
     State(state): State<AppState>,
-    body: Option<Json<ResetRequest>>,
+    body: Option<Json<ConfirmRequest>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
     if !body.is_some_and(|b| b.0.confirm) {
         let _ = state.audit.lock().unwrap().record(
@@ -1639,6 +1642,10 @@ struct ModelDeleteBody {
 #[serde(deny_unknown_fields)]
 struct AliasSwitchBody {
     model_id: String,
+    /// Redirecting an alias changes what every future request resolves to;
+    /// security-sensitive, so it requires the explicit `confirm` (RT-ADMGT-003).
+    #[serde(default)]
+    confirm: bool,
 }
 
 /// Maps a registration-crate error onto its registry HTTP mapping (design
@@ -2111,8 +2118,28 @@ async fn admin_models_unload(
     State(services): State<ModelRegistryState>,
     Path(model_id): Path<String>,
     headers: axum::http::HeaderMap,
+    body: Option<Json<ConfirmRequest>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
     ensure_local_json_request(&headers)?;
+    // Evicting the loaded model is destructive (RT-ADMGT-003): require the
+    // explicit `confirm` body before any admission or engine interaction.
+    if !body.is_some_and(|b| b.0.confirm) {
+        let _ = services.audit.lock().unwrap().record(
+            "operator",
+            "admin.models.unload",
+            &model_id,
+            "rejected",
+            None,
+            Some("confirm=true required (OKK-ADM-0001)"),
+        );
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                code: codes::OKK_ADM_0001,
+                message: "model unload requires confirm=true in the JSON body".to_string(),
+            }),
+        ));
+    }
     let admission = match services
         .plans
         .lock()
@@ -2206,6 +2233,23 @@ async fn admin_alias_switch(
             }),
         )
     })?;
+    if !req.confirm {
+        let _ = services.audit.lock().unwrap().record(
+            "operator",
+            "admin.aliases.switch",
+            &alias,
+            "rejected",
+            None,
+            Some("confirm=true required (OKK-ADM-0001)"),
+        );
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                code: codes::OKK_ADM_0001,
+                message: "alias switch requires confirm=true in the JSON body".to_string(),
+            }),
+        ));
+    }
     {
         let registry = services.registry.lock().unwrap();
         registry.set_alias(&alias, &req.model_id).map_err(|err| {
@@ -4097,7 +4141,7 @@ mod tests {
             axum::http::Method::POST,
             env.router.clone(),
             "/admin/v1/aliases/latest",
-            serde_json::json!({ "model_id": "test-model" }),
+            serde_json::json!({ "model_id": "test-model", "confirm": true }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -4112,7 +4156,7 @@ mod tests {
             axum::http::Method::POST,
             env.router.clone(),
             "/admin/v1/aliases/latest",
-            serde_json::json!({ "model_id": "test-model-b" }),
+            serde_json::json!({ "model_id": "test-model-b", "confirm": true }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -4124,7 +4168,7 @@ mod tests {
             axum::http::Method::POST,
             env.router.clone(),
             "/admin/v1/aliases/latest",
-            serde_json::json!({ "model_id": "no-such-model" }),
+            serde_json::json!({ "model_id": "no-such-model", "confirm": true }),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -4210,11 +4254,43 @@ mod tests {
             axum::http::Method::POST,
             env.router.clone(),
             "/admin/v1/models/test-model/unload",
-            serde_json::json!({}),
+            serde_json::json!({ "confirm": true }),
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["code"], "OKK-ADM-0007");
+        env.cleanup();
+    }
+
+    #[tokio::test]
+    async fn unload_and_alias_switch_require_confirm() {
+        let env = registry_env().await;
+        import_test_model(&env, "test-model").await;
+
+        // Unload without a confirm body is refused before any admission
+        // or engine interaction (RT-ADMGT-003).
+        let (status, body) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/models/test-model/unload",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "OKK-ADM-0001");
+
+        // Alias switch without confirm is refused and the alias is unset.
+        let (status, body) = json_request(
+            axum::http::Method::POST,
+            env.router.clone(),
+            "/admin/v1/aliases/latest",
+            serde_json::json!({ "model_id": "test-model" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "OKK-ADM-0001");
+        let (_, body) = get_json(env.router.clone(), "/admin/v1/models/test-model/status").await;
+        assert_eq!(body["aliases"], serde_json::json!([]));
         env.cleanup();
     }
 
