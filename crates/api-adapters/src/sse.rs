@@ -53,30 +53,39 @@ pub fn usage_chunk(id: &str, created: u64, model: &str, prompt: u32, completion:
     }))
 }
 
+/// Parameters for assembling a complete Chat Completions stream.
+#[derive(Clone, Debug)]
+pub struct StreamSpec<'a> {
+    pub id: &'a str,
+    pub created: u64,
+    pub model: &'a str,
+    pub deltas: &'a [&'a str],
+    pub reason: FinishReason,
+    pub include_usage: bool,
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+}
+
 /// Assemble a complete stream from content deltas: role chunk, one
 /// delta per fragment, finish chunk, optional usage chunk, `[DONE]`.
-pub fn assemble(
-    id: &str,
-    created: u64,
-    model: &str,
-    deltas: &[&str],
-    reason: FinishReason,
-    include_usage: bool,
-    prompt_tokens: u32,
-    completion_tokens: u32,
-) -> String {
-    let mut out = String::from(&role_chunk(id, created, model));
-    for delta in deltas {
-        out.push_str(&delta_chunk(id, created, model, delta));
+pub fn assemble(spec: &StreamSpec) -> String {
+    let mut out = String::from(&role_chunk(spec.id, spec.created, spec.model));
+    for delta in spec.deltas {
+        out.push_str(&delta_chunk(spec.id, spec.created, spec.model, delta));
     }
-    out.push_str(&finish_chunk(id, created, model, reason));
-    if include_usage {
+    out.push_str(&finish_chunk(
+        spec.id,
+        spec.created,
+        spec.model,
+        spec.reason,
+    ));
+    if spec.include_usage {
         out.push_str(&usage_chunk(
-            id,
-            created,
-            model,
-            prompt_tokens,
-            completion_tokens,
+            spec.id,
+            spec.created,
+            spec.model,
+            spec.prompt_tokens,
+            spec.completion_tokens,
         ));
     }
     out.push_str(done_frame());
@@ -89,16 +98,17 @@ mod tests {
 
     #[test]
     fn stream_shape_role_deltas_finish_done() {
-        let stream = assemble(
-            "id1",
-            7,
-            "m",
-            &["hel", "lo"],
-            FinishReason::Stop,
-            false,
-            1,
-            2,
-        );
+        let spec = StreamSpec {
+            id: "id1",
+            created: 7,
+            model: "m",
+            deltas: &["hel", "lo"],
+            reason: FinishReason::Stop,
+            include_usage: false,
+            prompt_tokens: 1,
+            completion_tokens: 2,
+        };
+        let stream = assemble(&spec);
         let frames: Vec<&str> = stream.split("\n\n").filter(|f| !f.is_empty()).collect();
         assert_eq!(frames.len(), 5);
         assert!(frames[0].contains(r#""role":"assistant""#));
@@ -109,10 +119,23 @@ mod tests {
 
     #[test]
     fn usage_chunk_only_when_requested_and_before_done() {
-        let with = assemble("id1", 7, "m", &["x"], FinishReason::Length, true, 3, 4);
+        let base = StreamSpec {
+            id: "id1",
+            created: 7,
+            model: "m",
+            deltas: &["x"],
+            reason: FinishReason::Length,
+            prompt_tokens: 3,
+            completion_tokens: 4,
+            include_usage: true,
+        };
+        let with = assemble(&base);
         assert!(with.contains(r#""total_tokens":7"#));
         assert!(with.find(r#""total_tokens""#).unwrap() < with.find("[DONE]").unwrap());
-        let without = assemble("id1", 7, "m", &["x"], FinishReason::Length, false, 3, 4);
-        assert!(!without.contains("usage"));
+        let without = StreamSpec {
+            include_usage: false,
+            ..base
+        };
+        assert!(!assemble(&without).contains("usage"));
     }
 }
