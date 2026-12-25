@@ -45,7 +45,7 @@ fn main() {
     }
     out.push_str("];\n");
     out.push_str(
-        "pub fn console_asset_bytes(name: &str) -> Option<&'static [u8]> {\n    match name {\n",
+        "pub fn console_asset_bytes(name: &str) -> Option<&'static [u8]> {\n    if name == ",
     );
     for name in &names {
         if let Ok(bytes) = fs::read(dist.join(name)) {
@@ -54,10 +54,10 @@ fn main() {
                 .map(u8::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            out.push_str(&format!("        {:?} => Some(&[{}]),\n", name, list));
+            out.push_str(&format!("{:?} {{\n        Some(&[{}])\n    }} else if name == ", name, list));
         }
     }
-    out.push_str("        _ => None,\n    }\n}\n");
+    out.push_str("else { None }\n}\n");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out_dir.join("console_generated.rs"), out).unwrap();
