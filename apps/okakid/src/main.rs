@@ -2362,23 +2362,21 @@ async fn console_index() -> Response {
 
 /// GET /<asset> — one embedded console asset (`.js` or `.wasm`).
 async fn console_asset(Path(name): Path<String>) -> Response {
-    match console_asset_bytes(&name) {
-        Some(bytes) => {
-            let content_type = if name.ends_with(".wasm") {
-                "application/wasm"
-            } else {
-                "text/javascript"
-            };
-            Response::builder()
-                .header("content-type", content_type)
-                .body(Body::from(bytes.to_vec()))
-                .unwrap()
-        }
-        None => Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Body::empty())
-            .unwrap(),
+    if let Some(bytes) = console_asset_bytes(&name) {
+        let content_type = if name.ends_with(".wasm") {
+            "application/wasm"
+        } else {
+            "text/javascript"
+        };
+        return Response::builder()
+            .header("content-type", content_type)
+            .body(Body::from(bytes.to_vec()))
+            .unwrap();
     }
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .body(Body::empty())
+        .unwrap()
 }
 
 fn app_router(
