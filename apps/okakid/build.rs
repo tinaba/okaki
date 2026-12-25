@@ -60,7 +60,7 @@ fn main() {
         }
     }
     if names.is_empty() {
-        out.push_str("None\n}\n");
+        out.push_str("    let _ = name;\n    None\n}\n");
     } else {
         out.push_str("else { None }\n}\n");
     }
