@@ -20,6 +20,7 @@ members = [
     "crates/registration",
     "crates/staging",
     "crates/supervisor",
+    "crates/runtime-profile",
 ]
 
 [workspace.package]
