@@ -59,7 +59,11 @@ fn main() {
             ));
         }
     }
-    out.push_str("else { None }\n}\n");
+    if names.is_empty() {
+        out.push_str("None\n}\n");
+    } else {
+        out.push_str("else { None }\n}\n");
+    }
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out_dir.join("console_generated.rs"), out).unwrap();
