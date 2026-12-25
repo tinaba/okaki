@@ -1,4 +1,4 @@
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::routing::post;
 use axum::{
     extract::{Path, Request, State},
@@ -2340,6 +2340,47 @@ fn aliases_router(services: ModelRegistryState) -> Router {
         .with_state(services)
 }
 
+include!(concat!(env!("OUT_DIR"), "/console_generated.rs"));
+
+/// GET / — the embedded console shell (PR-070). Served same-origin from
+/// `web/console/dist/index.html`; the hashed JS/WASM assets are served
+/// from `/<name>` by `console_asset`.
+async fn console_index() -> Response {
+    if CONSOLE_INDEX.is_empty() {
+        return Response::builder()
+            .header("content-type", "text/html; charset=utf-8")
+            .body(Body::from(
+                "okaki console not built — run `trunk build --release` in web/console",
+            ))
+            .unwrap();
+    }
+    Response::builder()
+        .header("content-type", "text/html; charset=utf-8")
+        .body(Body::from(CONSOLE_INDEX))
+        .unwrap()
+}
+
+/// GET /<asset> — one embedded console asset (`.js` or `.wasm`).
+async fn console_asset(Path(name): Path<String>) -> Response {
+    match console_asset_bytes(&name) {
+        Some(bytes) => {
+            let content_type = if name.ends_with(".wasm") {
+                "application/wasm"
+            } else {
+                "text/javascript"
+            };
+            Response::builder()
+                .header("content-type", content_type)
+                .body(Body::from(bytes.to_vec()))
+                .unwrap()
+        }
+        None => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::empty())
+            .unwrap(),
+    }
+}
+
 fn app_router(
     state: AppState,
     plan_history: Arc<Mutex<PlanHistoryStore>>,
@@ -2367,7 +2408,8 @@ fn app_router(
         audit: state.audit.clone(),
         supervisor: state.supervisor.clone(),
     };
-    Router::new()
+    let router = Router::new()
+        .route("/", get(console_index))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/admin/v1/version", get(version))
@@ -2382,8 +2424,15 @@ fn app_router(
             models_admin_router(models_admin.clone()),
         )
         .nest("/admin/v1/aliases", aliases_router(models_admin))
-        .nest("/admin/v1/staging", staging_router(staging))
-        .layer(middleware::from_fn(correlation_id_middleware))
+        .nest("/admin/v1/staging", staging_router(staging));
+    let mut router = router;
+    // Embedded console assets (PR-070): build.rs extracted the hashed
+    // asset names from the Trunk dist; one `/:asset` route serves them
+    // all by segment name against the embedded asset table.
+    // One route matching any single segment; console_asset dispatches
+    // on the segment name against the embedded asset table.
+    router = router.route("/{asset}", get(console_asset));
+    router.layer(middleware::from_fn(correlation_id_middleware))
 }
 
 fn default_state_dir() -> PathBuf {
@@ -2651,6 +2700,20 @@ mod tests {
     use super::*;
     use okaki_proto::engine::v1::EngineState;
     use okaki_supervisor::{CachedSnapshot, CrashKind, SupervisorPhase};
+
+    #[test]
+    fn console_assets_embedded_when_dist_built() {
+        // PR-070: with web/console/dist present (trunk build), the index
+        // and every hashed asset are embedded; without dist they are empty
+        // and okakid serves the build hint instead.
+        if CONSOLE_INDEX.is_empty() {
+            return;
+        }
+        assert!(CONSOLE_INDEX.contains("okaki console"));
+        for name in CONSOLE_ASSET_NAMES {
+            assert!(console_asset_bytes(name).is_some(), "asset {name}");
+        }
+    }
 
     #[test]
     fn engine_view_exposes_pb07_status_fields() {

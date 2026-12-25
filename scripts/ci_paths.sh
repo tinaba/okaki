@@ -35,6 +35,9 @@ cat > "$changed"
 pattern_for() {
   case "$1" in
     rust)    printf '%s\n' '^Cargo\.(toml|lock)$|^apps/|^crates/|^rust-(toolchain|fmt)\.toml$|^clippy\.toml$|^proto/' ;;
+    # Console (PR-070): web/ is the Trunk source; apps/okakid/ consumes the
+    # embedded dist via build.rs, so either flips the console job.
+    console) printf '%s\n' '^web/|^apps/okakid/' ;;
     deny)    printf '%s\n' '^Cargo\.(toml|lock)$|^deny\.toml$' ;;
     # Triplet files and the sccache installer are build inputs the engine
     # jobs consume, so a change confined to either must run them rather than
@@ -56,7 +59,7 @@ pattern_for() {
   esac
 }
 
-areas="rust deny engine codegen conformance numerical docs"
+areas="rust deny engine codegen conformance numerical docs console"
 
 # --- visibility: what was inspected ----------------------------------------
 count="$(wc -l < "$changed" | tr -d '[:space:]')"
