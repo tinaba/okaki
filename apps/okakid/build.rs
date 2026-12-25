@@ -53,7 +53,10 @@ fn main() {
                 .collect::<Vec<_>>()
                 .join(", ");
             let head = if i == 0 { "if" } else { "else if" };
-            out.push_str(&format!("{} name == {:?} {{\n        Some(&[{}])\n    }} ", head, name, list));
+            out.push_str(&format!(
+                "{} name == {:?} {{\n        Some(&[{}])\n    }} ",
+                head, name, list
+            ));
         }
     }
     out.push_str("else { None }\n}\n");

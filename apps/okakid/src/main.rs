@@ -1758,6 +1758,69 @@ fn model_record(
     })
 }
 
+/// GET /admin/v1/profiles — runtime profile catalog (PR-075..077,
+/// RT-QI-001..009). The BEST_EFFORT allowlist starts empty (revision 0):
+/// entries are operator-authored policy, not daemon defaults.
+async fn admin_profiles() -> Json<serde_json::Value> {
+    use okaki_runtime_profile::PROHIBITED_FIELDS;
+    Json(serde_json::json!({
+        "profiles": [
+            { "name": "EXACT", "semantics": "reject any identity deviation" },
+            { "name": "PERFORMANCE", "semantics": "preserve identity; placement free" },
+            { "name": "CAPACITY", "semantics": "preserve identity; placement free" },
+            { "name": "BEST_EFFORT", "semantics": "defer to allowlist; authorization required" },
+            { "name": "MANUAL", "semantics": "explicit administrator values" },
+        ],
+        "allowlist": okaki_runtime_profile::Allowlist::default(),
+        "prohibited_fields": PROHIBITED_FIELDS.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+    }))
+}
+
+/// POST /admin/v1/profiles/evaluate — evaluate a candidate against an
+/// identity under a profile (PR-075). `BEST_EFFORT` returns
+/// `allowlist_required` and never auto-accepts (RT-QI-001).
+async fn admin_profiles_evaluate(
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let bad = |msg: String| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: msg,
+            }),
+        )
+    };
+    let profile = serde_json::from_value::<okaki_runtime_profile::RuntimeProfile>(
+        body.get("profile")
+            .cloned()
+            .ok_or_else(|| bad("missing profile".into()))?,
+    )
+    .map_err(|err| bad(format!("invalid profile: {err}")))?;
+    let identity = serde_json::from_value::<okaki_runtime_profile::RequestIdentity>(
+        body.get("identity")
+            .cloned()
+            .ok_or_else(|| bad("missing identity".into()))?,
+    )
+    .map_err(|err| bad(format!("invalid identity: {err}")))?;
+    let candidate = serde_json::from_value::<okaki_runtime_profile::Candidate>(
+        body.get("candidate")
+            .cloned()
+            .ok_or_else(|| bad("missing candidate".into()))?,
+    )
+    .map_err(|err| bad(format!("invalid candidate: {err}")))?;
+    let decision = okaki_runtime_profile::evaluate(profile, &identity, &candidate);
+    Ok(Json(match decision {
+        okaki_runtime_profile::Decision::Accept => serde_json::json!({ "decision": "accept" }),
+        okaki_runtime_profile::Decision::Reject(reason) => {
+            serde_json::json!({ "decision": "reject", "reason": reason })
+        }
+        okaki_runtime_profile::Decision::AllowlistRequired => {
+            serde_json::json!({ "decision": "allowlist_required" })
+        }
+    }))
+}
+
 /// GET /admin/v1/models — every READY registry row (RT-ADMGT-002).
 async fn admin_models_list(
     State(services): State<ModelRegistryState>,
@@ -2414,6 +2477,8 @@ fn app_router(
         .route("/admin/v1/health", get(admin_health))
         .route("/admin/v1/status", get(admin_status))
         .route("/admin/v1/engine/reset", post(admin_engine_reset))
+        .route("/admin/v1/profiles", get(admin_profiles))
+        .route("/admin/v1/profiles/evaluate", post(admin_profiles_evaluate))
         .with_state(state)
         .nest("/admin/v1/admission", admission_router(admission))
         .nest("/admin/v1/models", model_router(models))

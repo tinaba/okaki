@@ -65,6 +65,7 @@ fn App() -> impl IntoView {
     let (plans, set_plans) = create_signal(Vec::<Value>::new());
     let (selected, set_selected) = create_signal(Value::Null);
     let (models, set_models) = create_signal(Vec::<Value>::new());
+    let (profiles, set_profiles) = create_signal(Value::Null);
     let (pending, set_pending) = create_signal(None::<(String, String, String)>);
     let (message, set_message) = create_signal(String::new());
 
@@ -97,6 +98,15 @@ fn App() -> impl IntoView {
         });
     };
     load_models();
+
+    let load_profiles = move || {
+        leptos::task::spawn_local(async move {
+            if let Some(v) = fetch_json("/admin/v1/profiles").await {
+                set_profiles.set(v);
+            }
+        });
+    };
+    load_profiles();
 
     let confirm = move |_| {
         let Some((kind, target, _label)) = pending.get_untracked() else { return };
@@ -141,7 +151,7 @@ fn App() -> impl IntoView {
             <button aria-current=move || if view.get() == "admission" { Some("page") } else { None }
                     on:click=move |_| { set_view.set("admission"); load_plans(); }>"Admission"</button>
             <button aria-current=move || if view.get() == "operations" { Some("page") } else { None }
-                    on:click=move |_| { set_view.set("operations"); load_models(); }>"Operations"</button>
+                    on:click=move |_| { set_view.set("operations"); load_models(); load_profiles(); }>"Operations"</button>
         </nav>
         {move || match view.get() {
             "admission" => view! {
@@ -231,7 +241,21 @@ fn App() -> impl IntoView {
                     }
                 }>"Switch"</button>
                 <h3>"Profiles / allowlist"</h3>
-                <p>"Profiles and the BEST_EFFORT allowlist are served by PR-075..077 (RT-QI-001..009); this panel renders them once exposed."</p>
+                {move || {
+                    let p = profiles.get();
+                    if p.is_null() {
+                        view! { <p>"Profiles are served by PR-075..077 (RT-QI-001..009)."</p> }.into_any()
+                    } else {
+                        let names: Vec<String> = p.get("profiles").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.get("name").and_then(Value::as_str)).map(str::to_string).collect()).unwrap_or_default();
+                        let allow = p.get("allowlist").cloned().unwrap_or(Value::Null);
+                        let prohibited: Vec<String> = p.get("prohibited_fields").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+                        view! {
+                            <p>{format!("profiles: {}", names.join(", "))}</p>
+                            <p>{format!("allowlist: revision={} entries={}", allow.get("revision").map(|v| v.to_string()).unwrap_or_default(), allow.get("entries").and_then(Value::as_array).map(|a| a.len().to_string()).unwrap_or_default())}</p>
+                            <p>{format!("prohibited_fields (never allowlistable, RT-QI-005): {}", prohibited.join(", "))}</p>
+                        }.into_any()
+                    }
+                }}
                 <h3>"Diagnostics export"</h3>
                 <p>"Diagnostics export is served by PR-079 (M12); this panel wires the export call once exposed."</p>
                 <h3>"Audit query"</h3>

@@ -1,0 +1,13 @@
+{
+  "features": [
+    "model.list", "model.load", "model.unload", "alias.list", "alias.set",
+    "profile.list", "profile.propose", "profile.authorize"
+  ],
+  "surfaces": {
+    "cli": ["model.list", "model.load", "model.unload", "alias.list", "alias.set",
+            "profile.list", "profile.propose", "profile.authorize"],
+    "api": ["/admin/v1/models", "/admin/v1/models/load", "/admin/v1/aliases",
+            "/admin/v1/profiles", "/admin/v1/profiles/evaluate", "/admin/v1/profiles/authorize"],
+    "ui": ["models", "aliases", "load", "profiles", "allowlist", "diagnostics", "audit", "health"]
+  }
+}

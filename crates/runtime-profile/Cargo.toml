@@ -1,5 +1,5 @@
 [package]
-name = "runtime-profile"
+name = "okaki-runtime-profile"
 description = "Runtime profile quality engine (RT-QI-001..009)"
 version.workspace = true
 edition.workspace = true

@@ -527,6 +527,8 @@ jobs:
         run: python3 scripts/check_runbooks.py
       - name: Schema matrix validator (PR-008, RT-COMP-001/RT-OP-001)
         run: python3 scripts/validate_matrix.py
+      - name: CLI/API/UI parity suite (PR-074, TF-04)
+        run: python3 scripts/check_parity.py
 
   # Deliberately outside the changed-area filter: the scan reads every Cargo
   # manifest and lockfile plus the whole scanned source set, which the codegen
