@@ -44,17 +44,16 @@ fn main() {
         out.push_str(&format!("{:?}, ", name));
     }
     out.push_str("];\n");
-    out.push_str(
-        "pub fn console_asset_bytes(name: &str) -> Option<&'static [u8]> {\n    if name == ",
-    );
-    for name in &names {
+    out.push_str("pub fn console_asset_bytes(name: &str) -> Option<&'static [u8]> {\n    ");
+    for (i, name) in names.iter().enumerate() {
         if let Ok(bytes) = fs::read(dist.join(name)) {
             let list = bytes
                 .iter()
                 .map(u8::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            out.push_str(&format!("{:?} {{\n        Some(&[{}])\n    }} else if name == ", name, list));
+            let head = if i == 0 { "if" } else { "else if" };
+            out.push_str(&format!("{} name == {:?} {{\n        Some(&[{}])\n    }} ", head, name, list));
         }
     }
     out.push_str("else { None }\n}\n");
