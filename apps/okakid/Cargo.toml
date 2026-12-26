@@ -15,6 +15,7 @@ okaki-staging = { path = "../../crates/staging", version = "0.0.0" }
 okaki-runtime-profile = { path = "../../crates/runtime-profile", version = "0.0.0" }
 okaki-registration = { path = "../../crates/registration", version = "0.0.0" }
 okaki-supervisor = { path = "../../crates/supervisor", version = "0.0.0" }
+okaki-observability = { path = "../../crates/observability", version = "0.0.0" }
 errors = { path = "../../crates/errors", version = "0.0.0" }
 axum = { version = "0.8.4", features = ["json", "macros"] }
 fs2 = "0.4"
