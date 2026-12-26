@@ -20,6 +20,7 @@ members = [
     "crates/registration",
     "crates/staging",
     "crates/supervisor",
+    "crates/observability",
     "crates/runtime-profile",
 ]
 

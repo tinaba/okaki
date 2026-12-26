@@ -135,6 +135,11 @@ pub struct CachedSnapshot {
     pub snapshot_unix_ms: u64,
     pub last_heartbeat_unix_ms: u64,
     pub fetched_unix_ms: u64,
+    // NVML values from the latest snapshot (design Appendix A), cached so
+    // the control plane can serve GPU metrics with a dead engine.
+    pub gpu_temperature_c: u32,
+    pub gpu_power_milliwatts: u32,
+    pub vram_free_bytes: u64,
 }
 
 impl CachedSnapshot {
@@ -153,6 +158,18 @@ impl CachedSnapshot {
             snapshot_unix_ms: s.snapshot_unix_ms,
             last_heartbeat_unix_ms: s.last_heartbeat_unix_ms,
             fetched_unix_ms,
+            gpu_temperature_c: health
+                .and_then(|h| h.nvml.as_ref())
+                .map(|n| n.temperature_celsius)
+                .unwrap_or_default(),
+            gpu_power_milliwatts: health
+                .and_then(|h| h.nvml.as_ref())
+                .map(|n| n.power_usage_milliwatts)
+                .unwrap_or_default(),
+            vram_free_bytes: health
+                .and_then(|h| h.nvml.as_ref())
+                .map(|n| n.free_memory_bytes)
+                .unwrap_or_default(),
         }
     }
 }
@@ -917,6 +934,9 @@ mod tests {
             compat_decision: String::new(),
             active_routes: Vec::new(),
             snapshot_unix_ms: 0,
+            gpu_temperature_c: 0,
+            gpu_power_milliwatts: 0,
+            vram_free_bytes: 0,
             last_heartbeat_unix_ms: 0,
             fetched_unix_ms: 9_000,
         });

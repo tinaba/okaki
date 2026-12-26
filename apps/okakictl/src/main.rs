@@ -38,6 +38,8 @@ const USAGE: &str = "usage: okakictl [--addr <HOST:PORT>] <command> ...\n\
      \x20                           print the expanded effective configuration\n\
      \x20 config preset <NAME>      expand a built-in preset to explicit TOML\n\
      \x20 codes                      print the stable error-code index (registry)\n\
+     \x20 diag export [--output FILE]\n\
+     \x20                           fetch a diagnostic bundle (OBS-004/005)\n\
      \x20 admission advisories <PLAN_JSON_FILE>\n\
      \x20                           render a dry-run plan's advisories as canonical JSON\n\
      \x20 models list               list registered models and their aliases\n\
@@ -107,6 +109,41 @@ fn run() -> Result<(), String> {
             // from it rather than restated by hand.
             print!("{}", render_codes());
             Ok(())
+        }
+        ("diag", "export") => {
+            let args: Vec<String> = commands.collect();
+            let mut output: Option<String> = None;
+            let mut i = 0;
+            while i < args.len() {
+                if args[i] == "--output" || args[i] == "-o" {
+                    output =
+                        Some(args.get(i + 1).cloned().ok_or_else(|| {
+                            "diag export --output requires a file path".to_string()
+                        })?);
+                    i += 2;
+                } else {
+                    return Err(format!("unknown diag export option: {}\n{USAGE}", args[i]));
+                }
+            }
+            if let Some(path) = output {
+                let mut client = mgmt_client::MgmtClient::new(&addr).map_err(|e| e.to_string())?;
+                let response = client
+                    .get("/admin/v1/diag/export")
+                    .map_err(|e| format!("GET /admin/v1/diag/export against {addr}: {e}"))?;
+                if response.status != 200 {
+                    return Err(format!(
+                        "management API returned HTTP {} for /admin/v1/diag/export: {}",
+                        response.status,
+                        String::from_utf8_lossy(&response.body).trim()
+                    ));
+                }
+                std::fs::write(&path, &response.body)
+                    .map_err(|e| format!("writing diagnostic bundle to {path}: {e}"))?;
+                eprintln!("diagnostic bundle written to {path}");
+                Ok(())
+            } else {
+                fetch_verbatim(&addr, "/admin/v1/diag/export")
+            }
         }
         ("status", "") | ("version", "") => {
             reject_extra(&mut commands, &group)?;

@@ -1135,7 +1135,7 @@ impl ModelRegistry {
                             .duration_since(UNIX_EPOCH)
                             .map(|d| d.as_millis() as u64)
                             .unwrap_or(0);
-                        now_ms.saturating_sub(modified_ms) > max_age_secs.saturating_mul(1000)
+                        now_ms.saturating_sub(modified_ms) >= max_age_secs.saturating_mul(1000)
                     })
                     .unwrap_or(true)
             });

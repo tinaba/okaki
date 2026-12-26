@@ -630,6 +630,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-observability"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "okaki-paths"
 version = "0.0.0"
 dependencies = [
@@ -729,6 +737,7 @@ dependencies = [
  "fs2",
  "okaki-admission-planner",
  "okaki-config",
+ "okaki-observability",
  "okaki-precheck",
  "okaki-proto",
  "okaki-registration",
