@@ -1,3 +1,4 @@
+// runbook-gate: exempt
 use okaki_observability::*;
 
 #[test]
