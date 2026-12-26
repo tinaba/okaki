@@ -2,7 +2,7 @@ use axum::body::{Body, Bytes};
 use axum::routing::post;
 use axum::{
     extract::{Path, Request, State},
-    http::{HeaderValue, StatusCode},
+    http::{HeaderName, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::Response,
     routing::{delete, get, Router},
@@ -14,6 +14,7 @@ use okaki_admission_planner::{
     evaluate_plan, rfc3339_utc, AdmissionPlan, AdvisoryWarning, DryRunRequest,
 };
 use okaki_config::{load_default, validate_bind, RootConfig};
+use okaki_observability::{BundleInput, EngineSnapshot, MetricsRegistry};
 use okaki_precheck::{
     evaluate as evaluate_precheck, GateAcceptance, PrecheckFinding, PrecheckReport, PrecheckRequest,
 };
@@ -62,6 +63,7 @@ struct AppState {
     status: Arc<Mutex<ServiceStatus>>,
     audit: Arc<Mutex<AuditStore>>,
     supervisor: Supervisor,
+    metrics: Arc<MetricsRegistry>,
 }
 
 /// Admission-surface state: the plan-history store plus the audit store, so
@@ -448,6 +450,43 @@ async fn version(State(_state): State<AppState>) -> Json<VersionResponse> {
 
 async fn admin_health(State(state): State<AppState>) -> Json<HealthResponse> {
     healthz(State(state)).await
+}
+
+/// Prometheus exposition (OBS-001, design §11.1). Gauges sourced from the
+/// cached engine snapshot so the endpoint answers with a dead engine.
+async fn metrics_handler(State(state): State<AppState>) -> Response {
+    Response::builder()
+        .header(
+            HeaderName::from_static("content-type"),
+            "text/plain; version=0.0.4",
+        )
+        .body(Body::from(state.metrics.render()))
+        .unwrap()
+}
+
+/// Diagnostic bundle (OBS-004/005): built from the cached snapshot when
+/// the engine is dead, with secrets redacted and size/time bounded.
+async fn diag_export(State(state): State<AppState>) -> Response {
+    let status = state.status.lock().unwrap().clone();
+    let bundle = okaki_observability::build_bundle(&BundleInput {
+        versions: format!("okakid {}", env!("CARGO_PKG_VERSION")),
+        compatibility_decision: status.engine_state.clone(),
+        certification: status.certification.clone(),
+        routes: status.routes.clone(),
+        recent_errors: Vec::new(),
+        advisories: Vec::new(),
+        loaded_modules: Vec::new(),
+        wer_data: Vec::new(),
+        snapshot: None,
+        engine_alive: status.ready,
+        snapshot_cache: state.metrics.snapshot_cache.clone(),
+        now_ms: now_unix_ms(),
+        ..Default::default()
+    });
+    Response::builder()
+        .header(HeaderName::from_static("content-type"), "application/json")
+        .body(Body::from(bundle.json))
+        .unwrap()
 }
 
 /// Snapshot age the control plane still trusts for readiness. The supervisor
@@ -2476,6 +2515,8 @@ fn app_router(
         .route("/admin/v1/version", get(version))
         .route("/admin/v1/health", get(admin_health))
         .route("/admin/v1/status", get(admin_status))
+        .route("/metrics", get(metrics_handler))
+        .route("/admin/v1/diag/export", get(diag_export))
         .route("/admin/v1/engine/reset", post(admin_engine_reset))
         .route("/admin/v1/profiles", get(admin_profiles))
         .route("/admin/v1/profiles/evaluate", post(admin_profiles_evaluate))
@@ -2628,9 +2669,11 @@ async fn run() -> Result<(), OkakiError> {
     )
     .await;
 
+    let metrics = Arc::new(MetricsRegistry::new());
     // Bridge supervisor status into the health/ready snapshots (1 s poll).
     let poll_status = status.clone();
     let poll_supervisor = supervisor.clone();
+    let poll_metrics = metrics.clone();
     tokio::spawn(async move {
         loop {
             if let Some(st) = poll_supervisor.status_snapshot() {
@@ -2650,6 +2693,19 @@ async fn run() -> Result<(), OkakiError> {
                     .snapshot
                     .as_ref()
                     .map_or(0, |snapshot| snapshot.snapshot_unix_ms);
+                if let Some(snap) = &st.snapshot {
+                    poll_metrics.snapshot_cache.put(EngineSnapshot {
+                        gpu_util_pct: 0.0,
+                        gpu_temp_c: snap.gpu_temperature_c as f64,
+                        gpu_power_watts: snap.gpu_power_milliwatts as f64 / 1000.0,
+                        vram_bytes: snap.vram_free_bytes,
+                        ram_bytes: 0,
+                        captured_at_ms: snap.snapshot_unix_ms,
+                        active_model_alias: st.loaded_model.clone(),
+                        active_model_revision: None,
+                        ready: s.ready,
+                    });
+                }
             }
             tokio::time::sleep(Duration::from_millis(1000)).await;
         }
@@ -2660,6 +2716,7 @@ async fn run() -> Result<(), OkakiError> {
         status,
         audit: audit_store,
         supervisor: supervisor.clone(),
+        metrics,
     };
 
     // Gated-model acceptance store (PR-058): opened fail-closed next to the
@@ -2843,6 +2900,9 @@ mod tests {
                 snapshot_unix_ms: 0,
                 last_heartbeat_unix_ms: 0,
                 fetched_unix_ms: 0,
+                gpu_temperature_c: 0,
+                gpu_power_milliwatts: 0,
+                vram_free_bytes: 0,
             }),
             loaded_model: None,
         }
