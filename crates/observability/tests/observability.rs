@@ -102,11 +102,9 @@ fn registry_exposition_covers_obs001_with_alias_and_revision() {
 fn redaction_and_rescan() {
     let (clean, _) =
         redact_until_clean(r#"{"api_key": "sk-secret123", "token": "abc", "name": "ok"}"#);
-    eprintln!("CLEAN={clean}");
     assert!(scan_secrets(&clean).is_empty(), "leak in {clean}");
     assert!(!clean.contains("sk-secret123"));
     let leaks = fixture_secret_leaks(r#"Bearer xyz789 api_key=secretvalue sk-abcdef"#);
-    eprintln!("LEAKS={leaks:?}");
     assert_eq!(leaks.len(), 3);
 }
 
