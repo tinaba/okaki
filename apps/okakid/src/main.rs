@@ -1,4 +1,4 @@
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::routing::post;
 use axum::{
     extract::{Path, Request, State},
@@ -1758,6 +1758,69 @@ fn model_record(
     })
 }
 
+/// GET /admin/v1/profiles — runtime profile catalog (PR-075..077,
+/// RT-QI-001..009). The BEST_EFFORT allowlist starts empty (revision 0):
+/// entries are operator-authored policy, not daemon defaults.
+async fn admin_profiles() -> Json<serde_json::Value> {
+    use okaki_runtime_profile::PROHIBITED_FIELDS;
+    Json(serde_json::json!({
+        "profiles": [
+            { "name": "EXACT", "semantics": "reject any identity deviation" },
+            { "name": "PERFORMANCE", "semantics": "preserve identity; placement free" },
+            { "name": "CAPACITY", "semantics": "preserve identity; placement free" },
+            { "name": "BEST_EFFORT", "semantics": "defer to allowlist; authorization required" },
+            { "name": "MANUAL", "semantics": "explicit administrator values" },
+        ],
+        "allowlist": okaki_runtime_profile::Allowlist::default(),
+        "prohibited_fields": PROHIBITED_FIELDS.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+    }))
+}
+
+/// POST /admin/v1/profiles/evaluate — evaluate a candidate against an
+/// identity under a profile (PR-075). `BEST_EFFORT` returns
+/// `allowlist_required` and never auto-accepts (RT-QI-001).
+async fn admin_profiles_evaluate(
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let bad = |msg: String| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                code: codes::OKK_CPV_0001,
+                message: msg,
+            }),
+        )
+    };
+    let profile = serde_json::from_value::<okaki_runtime_profile::RuntimeProfile>(
+        body.get("profile")
+            .cloned()
+            .ok_or_else(|| bad("missing profile".into()))?,
+    )
+    .map_err(|err| bad(format!("invalid profile: {err}")))?;
+    let identity = serde_json::from_value::<okaki_runtime_profile::RequestIdentity>(
+        body.get("identity")
+            .cloned()
+            .ok_or_else(|| bad("missing identity".into()))?,
+    )
+    .map_err(|err| bad(format!("invalid identity: {err}")))?;
+    let candidate = serde_json::from_value::<okaki_runtime_profile::Candidate>(
+        body.get("candidate")
+            .cloned()
+            .ok_or_else(|| bad("missing candidate".into()))?,
+    )
+    .map_err(|err| bad(format!("invalid candidate: {err}")))?;
+    let decision = okaki_runtime_profile::evaluate(profile, &identity, &candidate);
+    Ok(Json(match decision {
+        okaki_runtime_profile::Decision::Accept => serde_json::json!({ "decision": "accept" }),
+        okaki_runtime_profile::Decision::Reject(reason) => {
+            serde_json::json!({ "decision": "reject", "reason": reason })
+        }
+        okaki_runtime_profile::Decision::AllowlistRequired => {
+            serde_json::json!({ "decision": "allowlist_required" })
+        }
+    }))
+}
+
 /// GET /admin/v1/models — every READY registry row (RT-ADMGT-002).
 async fn admin_models_list(
     State(services): State<ModelRegistryState>,
@@ -2340,6 +2403,45 @@ fn aliases_router(services: ModelRegistryState) -> Router {
         .with_state(services)
 }
 
+include!(concat!(env!("OUT_DIR"), "/console_generated.rs"));
+
+/// GET / — the embedded console shell (PR-070). Served same-origin from
+/// `web/console/dist/index.html`; the hashed JS/WASM assets are served
+/// from `/<name>` by `console_asset`.
+async fn console_index() -> Response {
+    if CONSOLE_INDEX.is_empty() {
+        return Response::builder()
+            .header("content-type", "text/html; charset=utf-8")
+            .body(Body::from(
+                "okaki console not built — run `trunk build --release` in web/console",
+            ))
+            .unwrap();
+    }
+    Response::builder()
+        .header("content-type", "text/html; charset=utf-8")
+        .body(Body::from(CONSOLE_INDEX))
+        .unwrap()
+}
+
+/// GET /<asset> — one embedded console asset (`.js` or `.wasm`).
+async fn console_asset(Path(name): Path<String>) -> Response {
+    if let Some(bytes) = console_asset_bytes(&name) {
+        let content_type = if name.ends_with(".wasm") {
+            "application/wasm"
+        } else {
+            "text/javascript"
+        };
+        return Response::builder()
+            .header("content-type", content_type)
+            .body(Body::from(bytes.to_vec()))
+            .unwrap();
+    }
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .body(Body::empty())
+        .unwrap()
+}
+
 fn app_router(
     state: AppState,
     plan_history: Arc<Mutex<PlanHistoryStore>>,
@@ -2367,13 +2469,16 @@ fn app_router(
         audit: state.audit.clone(),
         supervisor: state.supervisor.clone(),
     };
-    Router::new()
+    let router = Router::new()
+        .route("/", get(console_index))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/admin/v1/version", get(version))
         .route("/admin/v1/health", get(admin_health))
         .route("/admin/v1/status", get(admin_status))
         .route("/admin/v1/engine/reset", post(admin_engine_reset))
+        .route("/admin/v1/profiles", get(admin_profiles))
+        .route("/admin/v1/profiles/evaluate", post(admin_profiles_evaluate))
         .with_state(state)
         .nest("/admin/v1/admission", admission_router(admission))
         .nest("/admin/v1/models", model_router(models))
@@ -2382,8 +2487,15 @@ fn app_router(
             models_admin_router(models_admin.clone()),
         )
         .nest("/admin/v1/aliases", aliases_router(models_admin))
-        .nest("/admin/v1/staging", staging_router(staging))
-        .layer(middleware::from_fn(correlation_id_middleware))
+        .nest("/admin/v1/staging", staging_router(staging));
+    let mut router = router;
+    // Embedded console assets (PR-070): build.rs extracted the hashed
+    // asset names from the Trunk dist; one `/:asset` route serves them
+    // all by segment name against the embedded asset table.
+    // One route matching any single segment; console_asset dispatches
+    // on the segment name against the embedded asset table.
+    router = router.route("/{asset}", get(console_asset));
+    router.layer(middleware::from_fn(correlation_id_middleware))
 }
 
 fn default_state_dir() -> PathBuf {
@@ -2651,6 +2763,20 @@ mod tests {
     use super::*;
     use okaki_proto::engine::v1::EngineState;
     use okaki_supervisor::{CachedSnapshot, CrashKind, SupervisorPhase};
+
+    #[test]
+    fn console_assets_embedded_when_dist_built() {
+        // PR-070: with web/console/dist present (trunk build), the index
+        // and every hashed asset are embedded; without dist they are empty
+        // and okakid serves the build hint instead.
+        if CONSOLE_INDEX.is_empty() {
+            return;
+        }
+        assert!(CONSOLE_INDEX.contains("okaki console"));
+        for name in CONSOLE_ASSET_NAMES {
+            assert!(console_asset_bytes(name).is_some(), "asset {name}");
+        }
+    }
 
     #[test]
     fn engine_view_exposes_pb07_status_fields() {

@@ -76,6 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
+      console: ${{ steps.filter.outputs.console }}
       deny: ${{ steps.filter.outputs.deny }}
       engine: ${{ steps.filter.outputs.engine }}
       codegen: ${{ steps.filter.outputs.codegen }}
@@ -143,6 +144,25 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  console:
+    name: Console Trunk build / okakid embed tests
+    needs: changes
+    if: needs.changes.outputs.console == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc (crates/proto build.rs)
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Install Rust + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install Trunk
+        uses: taiki-e/install-action@trunk
+      - working-directory: web/console
+        run: trunk build --release
+      - run: cargo test -p okakid
 
   deny:
     name: Dependency license/advisory policy (cargo deny)
@@ -507,6 +527,8 @@ jobs:
         run: python3 scripts/check_runbooks.py
       - name: Schema matrix validator (PR-008, RT-COMP-001/RT-OP-001)
         run: python3 scripts/validate_matrix.py
+      - name: CLI/API/UI parity suite (PR-074, TF-04)
+        run: python3 scripts/check_parity.py
 
   # Deliberately outside the changed-area filter: the scan reads every Cargo
   # manifest and lockfile plus the whole scanned source set, which the codegen

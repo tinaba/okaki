@@ -16,8 +16,9 @@ __pycache__/
 /.vcpkg-files/
 .DS_Store
 
-# numerical harness builds (PR-040)
-build-numerical/
+# Console Trunk output (generated; embedded by okakid build.rs)
+/web/console/dist/
+/web/console/target/
 
 # local verification builds (engine, Ninja)
 /build-local/

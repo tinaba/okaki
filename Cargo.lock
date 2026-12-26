@@ -678,6 +678,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-runtime-profile"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "okaki-staging"
 version = "0.0.0"
 dependencies = [
@@ -725,6 +732,7 @@ dependencies = [
  "okaki-precheck",
  "okaki-proto",
  "okaki-registration",
+ "okaki-runtime-profile",
  "okaki-staging",
  "okaki-supervisor",
  "rusqlite",
