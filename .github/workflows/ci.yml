@@ -525,6 +525,8 @@ jobs:
           diff -u proto/descriptor-inventory.txt build-inventory.txt
       - name: Runbook link gate (PR-005, PB-10)
         run: python3 scripts/check_runbooks.py
+      - name: SBOM drift gate (PR-087, OSS-002)
+        run: python3 scripts/gen_sbom.py --check
       - name: Schema matrix validator (PR-008, RT-COMP-001/RT-OP-001)
         run: python3 scripts/validate_matrix.py
       - name: CLI/API/UI parity suite (PR-074, TF-04)
