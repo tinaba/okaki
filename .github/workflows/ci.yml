@@ -28,7 +28,9 @@ on:
   pull_request_review:
     types: [submitted]
   push:
-    branches: [main]
+    # Release branches are gated too (PR-089): every push to release/** runs
+    # the full CI, so the runbook link gate cannot be skipped on a release.
+    branches: [main, 'release/**']
   workflow_dispatch:
 
 # Superseded-run control, scoped to pull requests. Without a group, every
@@ -497,7 +499,10 @@ jobs:
   codegen-drift:
     name: Codegen + docs drift gates
     needs: changes
-    if: needs.changes.outputs.codegen == 'true'
+    # Unconditional on release branches (PR-089): the changed-area filter
+    # alone would skip the runbook link gate for a release push touching no
+    # codegen-area file.
+    if: needs.changes.outputs.codegen == 'true' || startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
