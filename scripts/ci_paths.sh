@@ -44,7 +44,7 @@ pattern_for() {
     # skip untested. Only those two exact paths are anchored; the directory
     # alternatives stay prefix matches so every file under them is covered.
     engine)  printf '%s\n' '^engine/|^proto/|^\.github/vcpkg-triplets/|^\.github/scripts/install-sccache\.sh$' ;;
-    codegen) printf '%s\n' '^proto/|^schema/|^docs/errors\.md$|^docs/runbooks/|^crates/errors/src/codes\.rs$|^engine/core/include/okaki/error_codes\.h$|^scripts/(gen_errors\.py|proto_inventory\.sh|check_runbooks\.py|validate_matrix\.py)$' ;;
+    codegen) printf '%s\n' '^proto/|^schema/|^docs/errors\.md$|^docs/runbooks/|^docs/sbom/|^crates/errors/src/codes\.rs$|^engine/core/include/okaki/error_codes\.h$|^scripts/(gen_errors\.py|proto_inventory\.sh|check_runbooks\.py|validate_matrix\.py|gen_sbom\.py)$' ;;
     # engine/core/ joins the pattern because the conformance runner
     # (engine/core/tests/conformance_runner.cpp) compiles against the whole
     # core library: a core change can change the verdict the vectors assert,
