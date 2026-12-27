@@ -622,6 +622,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "okaki-fault-injection"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "okaki-precheck",
+ "serde",
+]
+
+[[package]]
+name = "okaki-lifecycle"
+version = "0.0.0"
+
+[[package]]
 name = "okaki-model-source"
 version = "0.0.0"
 dependencies = [

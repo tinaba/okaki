@@ -22,6 +22,8 @@ members = [
     "crates/supervisor",
     "crates/observability",
     "crates/runtime-profile",
+    "crates/fault-injection",
+    "crates/lifecycle",
 ]
 
 [workspace.package]
