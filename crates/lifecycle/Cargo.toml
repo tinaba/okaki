@@ -1,0 +1,9 @@
+[package]
+name = "okaki-lifecycle"
+description = "AC-014 100-cycle load/unload regression: VRAM/RAM slope + registry integrity (PR-084)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
