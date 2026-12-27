@@ -1,0 +1,12 @@
+[package]
+name = "okaki-fault-injection"
+description = "AC-013 fault-injection suite: kill/hang, driver-version spoof, disk-full staging, OOM (PR-086)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+okaki-errors = { path = "../errors", package = "errors", version = "0.0.0" }
+okaki-precheck = { path = "../precheck", version = "0.0.0" }
+serde = { workspace = true }
