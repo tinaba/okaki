@@ -10,6 +10,9 @@ Enforces, and fails CI (exit 1) on:
   3. any `OKK-<COMPONENT>-*` code literal appearing in product code
      (crates/, apps/, engine/, proto/) that is absent from the registry — a
      fake or hand-added code cannot ship without a registry entry + runbook.
+  4. the index (docs/runbooks/README.md): every runbook file (error-code and
+     operational) linked, and every registered code mentioned — PR-089
+     completes the library; a new code/runbook without an index row fails.
 
 KB identifiers (`OKK-KB-NNNN`) are registry-sourced, not codes, and are
 excluded. Negative tests may mark a file with a `runbook-gate: exempt`
@@ -54,6 +57,19 @@ def main() -> None:
     for f in sorted(RUNBOOKS.glob("*.md")):
         if f.name != "README.md" and f.name not in referenced:
             problems.append(f"{f.relative_to(ROOT)}: orphaned runbook (nothing references it)")
+
+    # 4: README index completeness (PR-089)
+    index = RUNBOOKS / "README.md"
+    if not index.is_file():
+        problems.append("docs/runbooks/README.md: index missing")
+    else:
+        index_text = index.read_text(encoding="utf-8")
+        for f in sorted(RUNBOOKS.glob("*.md")):
+            if f.name != "README.md" and f"({f.name})" not in index_text:
+                problems.append(f"docs/runbooks/README.md: index does not link {f.name}")
+        for code in sorted(registered):
+            if code not in index_text:
+                problems.append(f"docs/runbooks/README.md: index does not mention {code}")
 
     # 3: every OKK-* literal in product code must be registered
     for d in CODE_DIRS:
