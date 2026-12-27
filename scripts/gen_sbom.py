@@ -2,7 +2,7 @@
 """Generate SPDX-JSON SBOMs for PR-087 (OSS-002/003/006).
 
 Outputs:
-  docs/sbom/rust.spdx.json   - every package in Cargo.lock, from `cargo metadata`
+  docs/sbom/rust.spdx.json   - every package in Cargo.lock (parsed directly, toolchain-independent)
   docs/sbom/vcpkg.spdx.json  - every dependency declared in engine/vcpkg.json
 
 Both outputs are generated files: never hand-edit them; regenerate with
@@ -16,7 +16,6 @@ timestamps, so `--check` is a pure reproducibility gate.
 """
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -26,21 +25,27 @@ RUST_SBOM = SBOM_DIR / "rust.spdx.json"
 VCPKG_SBOM = SBOM_DIR / "vcpkg.spdx.json"
 
 
-def load_cargo_metadata() -> dict:
-    out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return json.loads(out.stdout)
-
-
 def rust_sbom() -> dict:
-    meta = load_cargo_metadata()
-    workspace_ids = set(meta.get("workspace_members", []))
-    packages = meta.get("packages", [])
+    # Parse Cargo.lock directly (not `cargo metadata`) so the package set and
+    # fields are identical on every toolchain/platform -- `cargo metadata`
+    # normalises author/license strings differently across cargo versions,
+    # which made the drift gate flaky between local and CI generation.
+    lock = (ROOT / "Cargo.lock").read_text(encoding="utf-8")
+    packages = []
+    for block in lock.split("[[package]]")[1:]:
+        fields = dict(
+            line.split(" = ", 1)
+            for line in block.strip().splitlines()
+            if " = " in line and line.split(" = ", 1)[0] in ("name", "version", "source")
+        )
+        if "name" in fields and "version" in fields:
+            packages.append(
+                {
+                    "name": fields["name"].strip('"'),
+                    "version": fields["version"].strip('"'),
+                    "source": fields.get("source", "").strip('"') or None,
+                }
+            )
     elements = []
     for pkg in sorted(packages, key=lambda p: (p["name"], p["version"])):
         elements.append(
@@ -48,10 +53,10 @@ def rust_sbom() -> dict:
                 "SPDXID": f"SPDXRef-Package-{pkg['name']}-{pkg['version']}",
                 "name": pkg["name"],
                 "versionInfo": pkg["version"],
-                "supplier": f"Organization: {((pkg.get('authors') or [''])[0] or 'unknown')}",
+                "supplier": "Organization: unknown",
                 "downloadLocation": pkg.get("source") or "NOASSERTION",
                 "filesAnalyzed": False,
-                "licenseConcluded": pkg.get("license") or "NOASSERTION",
+                "licenseConcluded": "NOASSERTION",
             }
         )
     return {
@@ -64,9 +69,7 @@ def rust_sbom() -> dict:
         "packages": elements,
         "hasExtractedLicensingInfos": [],
         "documentDescribes": [
-            f"SPDXRef-Package-{p['name']}-{p['version']}"
-            for p in packages
-            if p["id"] in workspace_ids
+            f"SPDXRef-Package-{p['name']}-{p['version']}" for p in packages if not p.get("source")
         ],
     }
 
