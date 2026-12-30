@@ -34,7 +34,7 @@ Status legend (evidence only; no status is asserted without a PR, issue, or
 merged milestone behind it):
 
 - `PASS` — evidence exists on `main` (merged PR / completed milestone).
-- `IN-PROGRESS` — under construction in the current milestone (M3).
+- `IN-PROGRESS` — under construction in the current milestone (M13/M14).
 - `PENDING-RUNNER` — measurement on the certified runner required
   (PR-082 / PR-083 / PR-085; blocked on #104).
 - `PLANNED` — milestone not yet started; no claim made.
@@ -46,19 +46,19 @@ the complete set of 185 requirement IDs in the specification.
 | Requirement IDs | § | Status | Evidence / next step |
 |---|---|---|---|
 | DOC-001..DOC-005 | §1 | PASS | Documentation governance; PR-089 runbook/link gate, PR-087 SBOM/notices. DOC-004 placeholder rule enforced by `scripts/validate_requirements.py` |
-| ARC-001..ARC-006 | §2 | IN-PROGRESS | Architecture in place (M0–M2); full verification with M3 ingest |
-| RT-BE-001..RT-BE-010 | §3 | IN-PROGRESS | Engine bootstrap + NVML/CUDA validation (M2); kernels land in M5 |
-| RT-OP-001..RT-OP-007 | §4 | PLANNED | Capability-matrix rows ship as data; gate verified in M4/M5 |
-| RT-MEM-001..RT-MEM-008 | §5 | PLANNED | Budget model in M4; runtime execution in M5/M6 |
-| RT-ADM-001..RT-ADM-008 | §6 | PLANNED | Planner dry-run/apply in M4 |
-| RT-QI-001..RT-QI-009 | §6 | PLANNED | Quality integrity in M11 |
-| RT-SRV-001..RT-SRV-012 | §7 | PLANNED | Serving engine in M6 |
-| RT-MOD-001..RT-MOD-012 | §8 | IN-PROGRESS | M3 ingest (loader, tokenizer, templates); full acquisition pipeline in M8 |
-| RT-API-001..RT-API-008 | §9 | PLANNED | API profiles + conformance in M7 |
-| RT-ADMGT-001..RT-ADMGT-005 | §9 | PLANNED | Admin surfaces in M9 |
-| SEC-001..SEC-009 | §10 | IN-PROGRESS | Path hardening in M3; full boundary tests in M8 |
+| ARC-001..ARC-006 | §2 | PASS | Architecture verified through M0–M12 (M3 ingest, M4–M11 runtime, M12 observability; PR #224) |
+| RT-BE-001..RT-BE-010 | §3 | PASS | Engine bootstrap + NVML/CUDA validation (M2); kernels delivered in M5 (complete through M12) |
+| RT-OP-001..RT-OP-007 | §4 | PASS | Capability-matrix rows shipped as data; gate verified in M4/M5 (complete through M12) |
+| RT-MEM-001..RT-MEM-008 | §5 | PASS | Budget model (M4) and runtime execution (M5/M6) delivered (complete through M12) |
+| RT-ADM-001..RT-ADM-008 | §6 | PASS | Planner dry-run/apply delivered in M4 (complete through M12) |
+| RT-QI-001..RT-QI-009 | §6 | PASS | Quality integrity delivered in M10/M11 (PR #223; complete through M12) |
+| RT-SRV-001..RT-SRV-012 | §7 | PASS | Serving engine delivered in M6 (complete through M12) |
+| RT-MOD-001..RT-MOD-012 | §8 | IN-PROGRESS | M3 ingest (loader, tokenizer, templates) and M8 acquisition pipeline delivered; M8 #201 (PR-062b interrupt matrix) still open |
+| RT-API-001..RT-API-008 | §9 | PASS | API profiles + conformance delivered in M7 (PRs #213–#218; complete through M12) |
+| RT-ADMGT-001..RT-ADMGT-005 | §9 | PASS | Admin surfaces delivered in M9 (complete through M12) |
+| SEC-001..SEC-009 | §10 | IN-PROGRESS | Path hardening (M3) delivered; M8 full boundary tests still open |
 | RT-COMP-001..RT-COMP-008 | §11 | PENDING-RUNNER | Compatibility gate built (M2); certified values only from #104 runner (#107) |
-| OBS-001..OBS-006 | §12 | PLANNED | Observability in M12 (health/admin/diagnostics already live from M1–M2) |
+| OBS-001..OBS-006 | §12 | PASS | Observability delivered in M12 (PR #224: metrics, diagnostic bundle, audit query, perf harness) |
 | NFR-P-001..NFR-P-009 | §13 | PENDING-RUNNER | Thresholds proposed in §13.2; measured runs in PR-083 (M13) |
 | NFR-R-001..NFR-R-010 | §14 | PENDING-RUNNER | Endurance gates in PR-084 / PR-085 (M13) |
 | RT-PORT-001..RT-PORT-007 | §15 | PLANNED | Portable-backend evaluation in Phase 2 (P1) |
@@ -66,7 +66,7 @@ the complete set of 185 requirement IDs in the specification.
 | REF-001..REF-008 | §17 | PASS | Reference records audited (REF-008 conformance vectors); candidate status until verified |
 | OSS-001..OSS-008 | §17 | PASS | PR-087 SBOM/notices, PR-088 Runtime Library Records, `cargo deny` hardening |
 | REL-001 | §18 | PENDING-RUNNER | Artifact metadata schema defined; fingerprint/digest filled by runner evidence |
-| REL-002 | §18 | IN-PROGRESS | This manifest is the bundle; raw perf/endurance sections are `PENDING-RUNNER` (see below) |
+| REL-002 | §18 | IN-PROGRESS | This manifest is the bundle; raw perf/endurance sections are `PENDING-RUNNER` (PR-082/083/085 on #104, see below) |
 | REL-003 | §18 | PLANNED | Immutability/supersession enforced at approval (M14 freeze) |
 | REL-004 | §18 | PLANNED | Retention period declared at freeze (floor above) |
 | REL-005 | §18 | PENDING-RUNNER | No certification claim until every P0 result is non-PENDING (see [`release-certification.md`](release-certification.md)) |
@@ -85,10 +85,13 @@ the complete set of 185 requirement IDs in the specification.
 | 7 | Release evidence has owner, reviewer, approval date, artifact digest, retention period | IN-PROGRESS (owner set; reviewer/date/digest/retention PENDING) |
 | 8 | No P0 placeholder, unapproved waiver, or developer compatibility override remains | PENDING-RUNNER |
 
-Milestone state at scaffolding time (`docs/development-plan.md` §2):
-M0, M1, M2 complete; M3 next; M4–M14 planned. Remaining planned work
-PR-082 / PR-083 / PR-085 (all `PENDING-RUNNER` on #104) feeds this manifest;
-PR-090 / PR-091 are the scaffolding PRs recorded here.
+Milestone state (corrected 2026-12-30; `docs/development-plan.md` §2):
+M0–M12 complete; M13 in progress (PR-086 AC-013 and PR-084 AC-014 suites
+complete, PR-081 harness complete; PR-082/083/085 still `PENDING-RUNNER`
+on #104); M14 in progress (PR-087/088/089 complete, PR-090/091 scaffolding
+complete). No measured value, digest, approval date, or retention period
+has been filled in by this correction — all remain `PENDING` /
+`PENDING-RUNNER`.
 
 ## Acceptance results
 
@@ -177,3 +180,4 @@ uncertified host (#107 scope).
 | Date | Change |
 |---|---|
 | 2026-12-29 | PR-090 scaffolding created (OKK-DEC-20261229-01). Structure only; all measurements `PENDING-RUNNER`. |
+| 2026-12-30 | Status correction only (OKK-DEC-20261230-02): milestone state M0–M12 complete, M13/M14 in progress; requirement-family statuses updated to merged evidence. No measurement, digest, approval date, or retention value changed. |
